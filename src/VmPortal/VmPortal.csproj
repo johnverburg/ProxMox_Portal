@@ -12,5 +12,8 @@
   <ItemGroup>
     <!-- The only external package. Everything else is part of .NET itself. -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.*" />
+    <!-- Comes along with the package above in version 10.0.2, which has a known vulnerability (GHSA-jhxf-6qff-p2jg).
+         The build fails on vulnerable packages on purpose; do not suppress NU1903. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.*" />
   </ItemGroup>
 </Project>
