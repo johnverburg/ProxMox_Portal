@@ -39,18 +39,18 @@ public static class Secrets
         var name = args.Length > 1 ? Known.FirstOrDefault(k => k.Equals(args[1], StringComparison.OrdinalIgnoreCase)) : null;
         if (name is null)
         {
-            Console.Error.WriteLine("Gebruik: dotnet VmPortal.dll set-secret <" + string.Join(" | ", Known) + ">");
+            Console.Error.WriteLine("Usage: dotnet VmPortal.dll set-secret <" + string.Join(" | ", Known) + ">");
             return 1;
         }
-        Console.Write($"Waarde voor {name} (wordt niet getoond): ");
+        Console.Write($"Value for {name} (not shown): ");
         var value = Console.IsInputRedirected ? Console.ReadLine() ?? "" : ReadHidden();
         Console.WriteLine();
-        if (value.Length == 0) { Console.Error.WriteLine("Leeg; niets opgeslagen."); return 1; }
+        if (value.Length == 0) { Console.Error.WriteLine("Empty; nothing saved."); return 1; }
         Directory.CreateDirectory(DataPath);
         var all = Read();
         all[name] = Protector().Protect(value);
         AtomicFile.Write(FilePath, JsonSerializer.Serialize(all, JsonDefaults.Indented));
-        Console.WriteLine("Versleuteld opgeslagen. Herstart de app pool om de waarde te gebruiken.");
+        Console.WriteLine("Saved, encrypted. Recycle the app pool to use the new value.");
         return 0;
     }
 

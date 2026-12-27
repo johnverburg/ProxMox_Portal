@@ -10,6 +10,8 @@ public sealed record DescriptionRequest(string? Description);
 public sealed record DeleteVmRequest(string? Name);
 public sealed record GrantRequest(int[] Vmids, int Version, string? Name, string? Upn);
 
+public sealed record UpdateRequest(string? Version);
+
 public static partial class Endpoints
 {
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]{1,39}\z")] private static partial Regex SnapName();
@@ -141,6 +143,8 @@ public static partial class Endpoints
         var a = api.MapGroup("/admin").RequireAuthorization(Roles.Admin);
         a.MapGet("/create-choices", (HardwareService h, CancellationToken ct) => h.CreateChoicesAsync(ct));
         a.MapGet("/audit", (AuditLog log, string? search, string[]? also) => log.Read(300, search, also ?? []));
+        a.MapGet("/update", (UpdateService u, bool? refresh, CancellationToken ct) => u.GetAsync(refresh == true, ct));
+        a.MapPost("/update", async (UpdateRequest r, HttpContext c, UpdateService u, CancellationToken ct) => { await u.StartAsync(Me(c), r.Version, ct); return new { started = true }; });
         a.MapGet("/limits", (Store s) => s.Limits);
         a.MapPut("/limits", (Limits r, HttpContext c, Store s, AuditLog audit) =>
         {

@@ -1,6 +1,6 @@
 {
   "Portal": {
-    "PublicUrl": "https://vmportal.voorbeeld.nl",
+    "PublicUrl": "https://vmportal.example.com",
     "SessionHours": 8
   },
   "Entra": {
@@ -11,7 +11,7 @@
     "AdminGroupId": ""
   },
   "Proxmox": {
-    "Hosts": [ "pve1.voorbeeld.nl", "pve2.voorbeeld.nl", "pve3.voorbeeld.nl", "pve4.voorbeeld.nl", "pve5.voorbeeld.nl" ],
+    "Hosts": [ "pve1.example.com", "pve2.example.com", "pve3.example.com", "pve4.example.com", "pve5.example.com" ],
     "Username": "svc-portal@pve",
     "CaCertificatePath": "C:\\ProgramData\\VmPortal\\pve-root-ca.pem"
   }
