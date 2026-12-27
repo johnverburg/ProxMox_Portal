@@ -6,7 +6,7 @@ administrator has ticked for them. Proxmox hosts are never shown to anyone, not 
 messages.
 
 Same look and controls as the Johnny Bravo apps. Interface in Dutch and English; light and dark
-mode follow the system. Dutch manual: [LEESMIJ.md](LEESMIJ.md).
+mode follow the system. Dutch manual: [README.nl.md](README.nl.md).
 
 ![All VMs](docs/screenshot-vms.png)
 
@@ -14,8 +14,9 @@ mode follow the system. Dutch manual: [LEESMIJ.md](LEESMIJ.md).
 |---|---|
 | ![Hardware](docs/screenshot-hardware.png) | ![Dark mode](docs/screenshot-dark.png) |
 
-> **Status:** tested against simulated Proxmox, Entra ID and Microsoft Graph servers, not yet on a
-> production cluster. Start with one VM that is allowed to break.
+> **Status:** every change is installed and tested automatically on Windows Server 2025 with IIS,
+> against simulated Proxmox, Entra ID and Microsoft Graph servers. It has not been used on a
+> production cluster yet, so start with one VM that is allowed to break.
 
 ## What it does
 
@@ -28,6 +29,7 @@ mode follow the system. Dutch manual: [LEESMIJ.md](LEESMIJ.md).
 | Full console in the browser | yes | yes |
 | Create, clone and delete VMs | no | yes |
 | Rights, limits and activity log | no | yes |
+| Update the portal with one button | no | yes |
 
 - An Entra group decides who can sign in, and who is a user or an administrator.
 - Administrators tick the VMs per user. Withdrawing a right also closes an open console.
@@ -53,18 +55,16 @@ files in `C:\ProgramData\VmPortal`.
 - Windows Server 2025 with a DNS name for the portal, such as `vmportal.example.com`
 - A TLS certificate for that name, with private key, in `LocalMachine\My`
 - Rights in Entra ID to register an app and grant admin consent
-- The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and access to nuget.org on
-  the computer where you build (this can be a workstation)
-
-The scripts show their messages in Dutch.
 
 ### Step 1: Proxmox
 
-Copy `scripts/1-proxmox-inrichten.sh` to one host and run it as root, with the names of the storage
-the portal may use:
+Download `VmPortal-<version>.zip` from the
+[latest release](https://github.com/johnverburg/ProxMox_Portal/releases/latest) and unpack it. Copy
+`scripts/1-setup-proxmox.sh` to one host and run it as root, with the names of the storage the
+portal may use:
 
 ```bash
-bash 1-proxmox-inrichten.sh "ceph-vm cephfs"
+bash 1-setup-proxmox.sh "ceph-vm cephfs"
 ```
 
 Include the storage for VM disks and the one for ISO files. Leave out backup storage. The script
@@ -90,38 +90,28 @@ At the end the script prints the cluster's CA certificate. Save it on the portal
 7. **API permissions** (recommended): Microsoft Graph, type Application, `GroupMember.Read.All` and
    `User.ReadBasic.All`, with admin consent. Group members are then listed before their first
    sign-in, and a session ends when someone leaves the group. Without these permissions, leave
-   `UserGroupId` and `AdminGroupId` empty in step 5.
+   `UserGroupId` and `AdminGroupId` empty in step 4.
 8. Create a Conditional Access policy that requires MFA for this app.
 
-### Step 3: Build
-
-In PowerShell, in the folder of this repository:
-
-```powershell
-Get-ChildItem -Recurse | Unblock-File
-.\scripts\2-bouwen.ps1
-```
-
-This creates a `publish` folder. If you built on a workstation, copy the whole repository folder,
-including `publish`, to the server.
-
-### Step 4: Prepare the server
+### Step 3: Prepare the server
 
 1. Install IIS: `Install-WindowsFeature Web-Server, Web-WebSockets, Web-Mgmt-Console`
 2. Then install the **ASP.NET Core 10 Hosting Bundle** from the
    [.NET download page](https://dotnet.microsoft.com/download/dotnet/10.0) and run `iisreset`.
    The order matters.
 3. Check that `pve-root-ca.pem` from step 1 is in `C:\ProgramData\VmPortal`.
+4. Unblock the downloaded zip before unpacking it on the server:
+   `Unblock-File .\VmPortal-<version>.zip`
 
-### Step 5: Install
+### Step 4: Install
 
-In Windows PowerShell 5.1, as administrator:
+In Windows PowerShell 5.1, as administrator, in the unpacked folder:
 
 ```powershell
-.\scripts\3-installeren.ps1 -HostName vmportal.example.com -TlsThumbprint <thumbprint>
+.\scripts\3-install.ps1 -HostName vmportal.example.com -TlsThumbprint <thumbprint>
 ```
 
-The script creates the site and app pool, then opens `portal.json` in Notepad. Fill in:
+The script creates the site, the app pool and the update helper, then opens `portal.json` in Notepad. Fill in:
 
 | Setting | Value |
 |---|---|
@@ -140,16 +130,17 @@ Using a certificate for Entra? Import it with its private key into `LocalMachine
 `IIS AppPool\VmPortal` read access to the key (`certlm.msc` > All Tasks > Manage Private Keys).
 Then recycle the app pool.
 
-### Step 6: Firewall
+### Step 5: Firewall
 
 | From | To | Port |
 |---|---|---|
 | Users | Portal | 443 |
 | Portal | all Proxmox hosts | 8006 |
 | Portal | `login.microsoftonline.com`, `graph.microsoft.com` | 443 |
+| Portal | `api.github.com`, `github.com`, `release-assets.githubusercontent.com` (updates) | 443 |
 | Users | Proxmox hosts | closed |
 
-### Step 7: Check
+### Step 6: Check
 
 1. Sign in as an administrator. You see all VMs.
 2. Under **Users**, tick the test VM for a test user.
@@ -162,8 +153,35 @@ If the portal does not start, look in Event Viewer > Windows Logs > Application,
 
 ## Updating
 
-Get the new version, then repeat step 3 and step 5. Settings, rights and the log are kept. Also do
-this after the monthly .NET updates, so that the sign-in library is updated too.
+Administrators have an **Updates** button at the top. It turns yellow when a new release is
+available. Choose **Update now**: the portal is away for about a minute and the page then reloads by
+itself. Settings, rights and the log are kept, and you stay signed in. VMs keep running; open
+consoles are closed. Updates are never installed without a click.
+
+What happens on the server:
+
+1. The portal only leaves a request with the version number. It has no write access to its own
+   program files.
+2. A helper (the scheduled task "VM portal update", which looks once a minute) downloads that release
+   from this repository and compares it with the SHA-256 checksum GitHub publishes.
+3. It backs up the current version, replaces the files and checks that the portal starts. If not, it
+   puts the previous version back.
+
+Good to know about this:
+
+- **Whoever can publish a release in this repository can run code on your portal server** after an
+  administrator clicks the button. Protect the GitHub account with MFA. The checksum detects a
+  damaged download, not a hijacked GitHub account.
+- The button works only while the repository is public.
+- Do not want this? Install with `-NoUpdater`. The button then only reports new versions.
+- The last versions are kept in `C:\ProgramData\VmPortalUpdate\backup`.
+- The helper never replaces itself. If a release changes it, the portal tells you to run the install
+  script once.
+
+**By hand:** download the new release and repeat step 4. This is also needed once to get the button
+when you come from version 1.2.0 or older.
+
+Install the monthly .NET updates (Hosting Bundle) on the server as usual; the button does not do that.
 
 ## Good to know
 
@@ -194,9 +212,16 @@ files from it.
 - **Change a secret:** as administrator, run
   `dotnet C:\inetpub\VmPortal\VmPortal.dll set-secret Proxmox:Password` (or `Entra:ClientSecret`)
   and recycle the app pool. Also recycle it after editing `portal.json`.
-- **Move to another server:** delete `keys` and `secrets.json` and run step 5 again.
+- **Move to another server:** delete `keys` and `secrets.json` and run step 4 again.
 - **Treat the server as a management system.** Whoever controls it can reach every VM the service
   account can.
+
+## Building it yourself
+
+With the .NET 10 SDK and access to nuget.org, `.\scripts\2-build.ps1` creates the `publish` folder
+that `3-install.ps1` uses. To publish a release, raise `<Version>` in
+`src/VmPortal/VmPortal.csproj`, add `docs/release-notes/v<version>.md` and push to `main`. GitHub
+Actions tests it on Windows Server and publishes it when the tests pass.
 
 ## Third-party components
 

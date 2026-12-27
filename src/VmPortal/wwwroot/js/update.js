@@ -33,12 +33,12 @@ export function updates(chip) {
     function draw() {
       const s = info.status, busy = info.waiting || (s?.state === 'running' && Date.now() - new Date(s.time) < 1800000);
       if (busy) return run(info.waiting ? null : s.to);
-      body.replaceChildren(h('p', {}, _('Geïnstalleerde versie: {0}', info.current)),
+      body.replaceChildren(h('div', {}, h('p', {}, _('Geïnstalleerde versie: {0}', info.current)),
         info.error ? h('p', { className: 'err' }, srv(info.error)) : h('p', {}, info.available ? _('Nieuwe versie: {0}', info.latest) : _('Je hebt de nieuwste versie.')),
         s?.state === 'failed' && s.to !== info.current && h('div', { className: 'msg bad' }, _('De update naar {0} is mislukt.', s.to ?? '?'), ' ', srv(s.message)),
         s?.state === 'ok' && s.runInstaller && s.to === info.current && h('div', { className: 'msg' }, _('De updatehulp zelf is ook vernieuwd. Voer het installatiescript van deze versie een keer uit op de server.')),
         info.available && info.notes && h('div', { className: 'notes' }, info.notes),
-        info.available && h('p', {}, info.canInstall ? _('De portal is tijdens de update ongeveer een minuut niet bereikbaar. Open consoles worden gesloten; VM\'s blijven gewoon aan.') : _('De updatehulp is niet geïnstalleerd. Voer het installatiescript opnieuw uit op de server.')));
+        info.available && h('p', {}, info.canInstall ? _('De portal is tijdens de update ongeveer een minuut niet bereikbaar. Open consoles worden gesloten; VM\'s blijven gewoon aan.') : _('De updatehulp is niet geïnstalleerd. Voer het installatiescript opnieuw uit op de server.'))));
       actions.replaceChildren(close, check, info.available && info.canInstall ? h('button', { className: 'btn primary', onclick: start }, _('Nu bijwerken')) : '');
     }
     async function start(e) {
