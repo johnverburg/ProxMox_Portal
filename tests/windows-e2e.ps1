@@ -7,7 +7,10 @@ $tmp = Join-Path $env:RUNNER_TEMP 'e2e'; $pki = Join-Path $tmp 'pki'; $dl = Join
 New-Item $pki, $dl -ItemType Directory -Force | Out-Null
 $name = 'vmportal.test'; $data = "$env:ProgramData\VmPortal"; $upd = "$env:ProgramData\VmPortalUpdate"
 function Step($t) { Write-Host "`n== $t" -ForegroundColor Cyan; $script:step = $t }
-function Run([scriptblock]$b) { & $b; if ($LASTEXITCODE) { throw "Exit code $LASTEXITCODE" } }
+function Run([scriptblock]$b) {
+    & $b 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable out | Out-Host
+    if ($LASTEXITCODE) { throw "Exit code $LASTEXITCODE`n$(($out | Select-Object -Last 25) -join "`n")" }
+}
 
 try {
     Step 'Packages'
@@ -92,7 +95,7 @@ try {
     Write-Host '::notice title=Windows Server test::Install, sign-in, rights, console, update, rollback and checksum refusal all passed.'
 } catch {
     $lines = @("Step: $step", "$_", "$($_.ScriptStackTrace)")
-    $lines += Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = (Get-Date).AddMinutes(-20) } -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { "[$($_.ProviderName)] " + $_.Message.Substring(0, [Math]::Min(900, $_.Message.Length)) }
+    $lines += Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = (Get-Date).AddMinutes(-20) } -ErrorAction SilentlyContinue | Where-Object ProviderName -match 'IIS|\.NET|VmPortal|WAS|W3SVC' | Select-Object -First 5 | ForEach-Object { "[$($_.ProviderName)] " + $_.Message.Substring(0, [Math]::Min(900, $_.Message.Length)) }
     if (Test-Path "$upd\status.json") { $lines += Get-Content "$upd\status.json" -Raw }
     if (Test-Path "$tmp/mock.log") { $lines += Get-Content "$tmp/mock.log" -Tail 15 }
     $lines | Write-Host
