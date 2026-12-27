@@ -96,6 +96,7 @@ try {
 } catch {
     $lines = @("Step: $step", "$_", "$($_.ScriptStackTrace)")
     $lines += Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = (Get-Date).AddMinutes(-20) } -ErrorAction SilentlyContinue | Where-Object ProviderName -match 'IIS|\.NET|VmPortal|WAS|W3SVC' | Select-Object -First 5 | ForEach-Object { "[$($_.ProviderName)] " + $_.Message.Substring(0, [Math]::Min(900, $_.Message.Length)) }
+    $lines += & "$env:SystemRoot\System32\inetsrv\appcmd.exe" list sites; $lines += & "$env:SystemRoot\System32\inetsrv\appcmd.exe" list apppools; $lines += netsh http show sslcert | Select-Object -First 14
     if (Test-Path "$upd\status.json") { $lines += Get-Content "$upd\status.json" -Raw }
     if (Test-Path "$tmp/mock.log") { $lines += Get-Content "$tmp/mock.log" -Tail 15 }
     $lines | Write-Host
