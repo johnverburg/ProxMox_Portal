@@ -131,7 +131,7 @@ if ($answer -eq 'ok') { Write-Host "Done. Open https://$HostName" -ForegroundCol
 else {
     Write-Warning 'The portal does not start properly yet.'
     $ErrorActionPreference = 'Continue'
-    $why = & curl.exe --silent --show-error --include --max-time 20 --ssl-no-revoke --resolve "${HostName}:443:127.0.0.1" "https://$HostName/health" 2>&1 | Select-Object -First 12
+    $why = & curl.exe --silent --show-error --include --max-time 20 --ssl-no-revoke --resolve "${HostName}:443:127.0.0.1" "https://$HostName/health" 2>&1 | Where-Object { "$_" -match '^HTTP|<title>|<h3>|Config Error|curl:' }
     Write-Warning ("Answer: " + (($why | ForEach-Object { "$_" }) -join "`n"))
     Write-Warning 'Look in Event Viewer > Windows Logs > Application (source: .NET Runtime or IIS AspNetCore Module V2).'
     exit 1
