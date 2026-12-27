@@ -1,0 +1,53 @@
+# Tests the portal on a real Windows Server with IIS and publishes it as GitHub release v<version>.
+# The version comes from src/VmPortal/VmPortal.csproj. A push to main publishes only when that version has no release yet,
+# so raising the version, adding docs/release-notes/v<version>.md and pushing is enough. The update button reads these releases.
+# An existing release is never replaced.
+name: Test and release
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - name: Install and test on IIS
+        shell: pwsh
+        run: ./tests/windows-e2e.ps1
+
+  release:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - name: Publish when this version has no release yet
+        shell: pwsh
+        run: |
+          $v = ([xml](Get-Content src/VmPortal/VmPortal.csproj)).Project.PropertyGroup.Version
+          gh release view "v$v" *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release v$v already exists."; exit 0 }
+          $zip = ./scripts/package.ps1 -OutDir dist
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  VmPortal-$v.zip" | Set-Content dist/SHA256SUMS.txt
+          gh release create "v$v" $zip dist/SHA256SUMS.txt --target $env:GITHUB_SHA --title "VM portal $v" --notes-file "docs/release-notes/v$v.md"
+          exit $LASTEXITCODE

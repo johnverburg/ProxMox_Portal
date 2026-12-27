@@ -18,6 +18,7 @@ a{color:var(--text);text-decoration-color:var(--blonde);text-underline-offset:2p
 .logo{width:22px;height:22px;flex:none}.logo circle{fill:var(--blonde)}.logo path{fill:none;stroke:var(--blonde-ink);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
 .titletools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.titletools form{margin:0}
 .chip,.lang{height:26px;border:1px solid var(--line);border-radius:999px;background-color:var(--field);color:var(--muted);font-size:12px;padding:0 11px;display:inline-flex;align-items:center}
+.chip.new{color:var(--text);border-color:var(--blonde)}.chip.new::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--blonde);margin-right:7px}
 button.chip{cursor:pointer}button.chip:hover,.lang:hover{color:var(--text)}
 .lang{appearance:none;-webkit-appearance:none;padding-right:24px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 13px) 11px,calc(100% - 9px) 11px;background-size:4px 4px;background-repeat:no-repeat}.lang option{color:var(--text);background:var(--field)}
 #nav{display:flex;gap:4px;padding:0 12px;border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
@@ -73,6 +74,8 @@ dialog::backdrop{background:rgba(0,0,0,.28)}dialog h2{font-size:14px;margin-bott
 label{display:block;margin-top:10px;font-size:11px;color:var(--muted)}label>input:not([type=checkbox]),label>select,label>textarea{display:block;width:100%;margin-top:4px;color:var(--text)}label small{display:block;font-size:11px;margin-top:3px}
 label.check{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--text)}label.check input{margin-top:2px}label.check small{color:var(--muted)}
 .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}.actions .btn{min-width:96px}dialog .err{color:var(--down);margin-top:12px}
+.notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:10px 0;font-size:12px}
+.progress{height:3px;border-radius:2px;background:var(--line-soft);overflow:hidden;margin-top:12px}.progress i{display:block;height:100%;width:0;background:var(--blonde);transition:width .4s}
 #toasts{position:fixed;right:16px;bottom:40px;display:grid;gap:8px;width:min(360px,calc(100vw - 32px));z-index:5}
 .toast{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--blonde);border-radius:8px;padding:9px 12px;box-shadow:0 8px 24px rgba(0,0,0,.18);overflow-wrap:anywhere}.toast.ok{border-left-color:var(--up)}.toast.failed{border-left-color:var(--down)}
 

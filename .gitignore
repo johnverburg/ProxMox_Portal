@@ -11,3 +11,5 @@ audit/
 *.pem
 *.pfx
 *.key
+
+/dist/

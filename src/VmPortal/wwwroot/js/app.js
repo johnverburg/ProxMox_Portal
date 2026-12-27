@@ -1,5 +1,6 @@
 import { h, api, toast, gb, uptime, when, status, form, follow } from './lib.js';
 import { hardware } from './hardware.js';
+import { updates } from './update.js';
 import { users, limits, audit, createVm, cloneVm, deleteVm } from './admin.js';
 import { _, page } from './i18n.js';
 
@@ -147,6 +148,7 @@ async function route() {
 me = await api('GET', '/me').catch(e => { main.replaceChildren(h('div', { className: 'msg bad' }, e.message)); });
 if (me) {
   document.getElementById('me').textContent = me.name + (me.isAdmin ? _(' (beheerder)') : '');
+  if (me.isAdmin) updates(document.getElementById('upd'));
   addEventListener('hashchange', () => { route(); main.focus(); main.scrollTo(0, 0); });
   route();
 }

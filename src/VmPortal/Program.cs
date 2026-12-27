@@ -18,22 +18,24 @@ builder.Configuration.AddInMemoryCollection(Secrets.Load());
 
 var portal = builder.Configuration.GetSection("Portal").Get<PortalOptions>() ?? new();
 var entra = builder.Configuration.GetSection("Entra").Get<EntraOptions>() ?? new();
+var updates = builder.Configuration.GetSection("Update").Get<UpdateOptions>() ?? new();
 var proxmox = builder.Configuration.GetSection("Proxmox").Get<ProxmoxOptions>() ?? new();
 
-void Need(bool ok, string message) { if (!ok) throw new InvalidOperationException("Configuratie: " + message); }
-Need(Uri.TryCreate(portal.PublicUrl, UriKind.Absolute, out var url) && url.Scheme == "https" && url.AbsolutePath == "/", "Portal:PublicUrl moet een https-adres zonder pad zijn.");
-Need(Guid.TryParse(entra.TenantId, out _) && Guid.TryParse(entra.ClientId, out _), "Entra:TenantId en Entra:ClientId moeten GUID's zijn.");
-Need(entra.CertificateThumbprint.Length > 0 || entra.ClientSecret.Length > 0, "stel Entra:CertificateThumbprint in, of sla Entra:ClientSecret op met set-secret.");
-Need(proxmox.Hosts.Length > 0 && proxmox.Password.Length > 0, "vul Proxmox:Hosts en sla Proxmox:Password op met set-secret.");
+void Need(bool ok, string message) { if (!ok) throw new InvalidOperationException("Configuration: " + message); }
+Need(Uri.TryCreate(portal.PublicUrl, UriKind.Absolute, out var url) && url.Scheme == "https" && url.AbsolutePath == "/", "Portal:PublicUrl must be an https address without a path.");
+Need(Guid.TryParse(entra.TenantId, out _) && Guid.TryParse(entra.ClientId, out _), "Entra:TenantId and Entra:ClientId must be GUIDs.");
+Need(entra.CertificateThumbprint.Length > 0 || entra.ClientSecret.Length > 0, "set Entra:CertificateThumbprint, or store Entra:ClientSecret with set-secret.");
+Need(proxmox.Hosts.Length > 0 && proxmox.Password.Length > 0, "fill in Proxmox:Hosts and store Proxmox:Password with set-secret.");
 
 var services = builder.Services;
 Secrets.Configure(services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(Secrets.DataPath, "keys"))));
 var credential = new EntraCredential(entra);
-services.AddSingleton(portal).AddSingleton(entra).AddSingleton(proxmox).AddSingleton(credential)
+services.AddSingleton(portal).AddSingleton(entra).AddSingleton(proxmox).AddSingleton(credential).AddSingleton(updates).AddSingleton<UpdateService>()
     .AddSingleton<Store>().AddSingleton<AuditLog>().AddSingleton<EntraDirectory>().AddSingleton<MembershipCheck>()
     .AddSingleton<ProxmoxClient>().AddSingleton<HostNameFilter>().AddSingleton<VmService>()
     .AddSingleton<TaskTracker>().AddSingleton<HardwareService>().AddSingleton<ConsoleService>();
 services.AddHttpClient("graph", c => c.Timeout = TimeSpan.FromSeconds(20));
+services.AddHttpClient("updates", c => c.Timeout = TimeSpan.FromSeconds(20));
 services.AddHsts(o => o.MaxAge = TimeSpan.FromDays(180));
 
 services.AddAuthentication(o =>
@@ -72,7 +74,7 @@ services.AddAuthentication(o =>
     o.UseTokenLifetime = false;
     o.CallbackPath = "/signin-oidc";
     o.SignedOutCallbackPath = "/signout-callback-oidc";
-    o.SignedOutRedirectUri = "/afgemeld.html";
+    o.SignedOutRedirectUri = "/signed-out.html";
     o.Scope.Clear(); o.Scope.Add("openid"); o.Scope.Add("profile");
     o.TokenValidationParameters.NameClaimType = "name";
     o.TokenValidationParameters.RoleClaimType = "roles";
@@ -98,7 +100,7 @@ services.AddAuthentication(o =>
         {
             c.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>().LogWarning("Inlog zonder portalrol geweigerd: {Upn}", id.FindFirst("upn")?.Value);
             c.HandleResponse();
-            c.Response.Redirect("/geen-toegang.html");
+            c.Response.Redirect("/no-access.html");
             return Task.CompletedTask;
         }
         c.HttpContext.RequestServices.GetRequiredService<Store>().RecordLogin(user);
@@ -109,7 +111,7 @@ services.AddAuthentication(o =>
     {
         c.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>().LogWarning(c.Failure, "Inloggen via Entra mislukt");
         c.HandleResponse();
-        c.Response.Redirect("/geen-toegang.html?reden=inloggen");
+        c.Response.Redirect("/no-access.html?reason=signin");
         return Task.CompletedTask;
     };
 });
@@ -121,6 +123,7 @@ var app = builder.Build();
 // Resolve now: a wrong CA file or damaged permissions file must show at startup.
 app.Services.GetRequiredService<ProxmoxClient>();
 app.Services.GetRequiredService<Store>();
+app.Services.GetRequiredService<UpdateService>().RecordVersion();
 
 app.UseHsts();
 app.Use(async (c, next) =>
@@ -158,12 +161,12 @@ app.Use(async (c, next) =>
     // Protection against requests from other sites, on top of the SameSite cookie.
     if (!HttpMethods.IsGet(c.Request.Method) && !HttpMethods.IsHead(c.Request.Method) || c.WebSockets.IsWebSocketRequest || path.StartsWithSegments("/ws"))
         if (!string.Equals(c.Request.Headers.Origin, portal.Origin, StringComparison.OrdinalIgnoreCase)) { c.Response.StatusCode = 403; return; }
-    string[] open = ["/health", "/geen-toegang.html", "/afgemeld.html", "/style.css", "/favicon.svg",
+    string[] open = ["/health", "/no-access.html", "/signed-out.html", "/style.css", "/favicon.svg",
         "/js/page.js", "/js/i18n.js", "/js/en.js"];
     if (!open.Contains(path.Value) && PortalUser.From(c.User) is null)
     {
         if (isApi) c.Response.StatusCode = 401;
-        else if (c.User.Identity?.IsAuthenticated == true) c.Response.Redirect("/geen-toegang.html");
+        else if (c.User.Identity?.IsAuthenticated == true) c.Response.Redirect("/no-access.html");
         else await c.ChallengeAsync(new AuthenticationProperties { RedirectUri = "/" });
         return;
     }
@@ -176,7 +179,7 @@ app.UseAuthorization();
 
 app.MapPortalApi();
 app.MapGet("/health", () => "ok").AllowAnonymous();
-app.MapPost("/logout", () => Results.SignOut(new AuthenticationProperties { RedirectUri = "/afgemeld.html" },
+app.MapPost("/logout", () => Results.SignOut(new AuthenticationProperties { RedirectUri = "/signed-out.html" },
     [CookieAuthenticationDefaults.AuthenticationScheme, OpenIdConnectDefaults.AuthenticationScheme]));
 app.Map("/ws/console/{id}", async (string id, HttpContext c, ConsoleService console) =>
 {
