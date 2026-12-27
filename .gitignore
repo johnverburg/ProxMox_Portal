@@ -1,0 +1,13 @@
+bin/
+obj/
+publish/
+
+# Never commit a real configuration, secrets or permissions
+/portal.json
+secrets.json
+permissions.json*
+keys/
+audit/
+*.pem
+*.pfx
+*.key

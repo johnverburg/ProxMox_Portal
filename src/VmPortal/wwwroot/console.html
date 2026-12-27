@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console – VM portal</title>
+<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
+<script type="module" src="/js/console.js"></script>
+</head>
+<body class="console">
+<header class="cbar">
+  <strong id="name">Console</strong><span id="state" class="muted" role="status">Verbinden…</span>
+  <div class="spacer"></div>
+  <button class="btn" id="cad">Ctrl+Alt+Del</button>
+  <button class="btn" id="type">Tekst typen</button>
+  <select id="power" aria-label="Aan/uit"><option value="">Aan/uit…</option><option value="start">Starten</option><option value="reboot">Herstarten</option><option value="shutdown">Afsluiten</option><option value="reset">Harde reset</option><option value="stop">Geforceerd stoppen</option></select>
+  <button class="btn" id="full">Volledig scherm</button>
+  <button class="btn primary" id="again" hidden>Opnieuw verbinden</button>
+</header>
+<div id="screen"></div>
+<dialog id="paste"><form method="dialog"><h2>Tekst typen in de VM</h2><p class="muted">De tekst wordt toets voor toets getypt, volgens de Amerikaanse toetsenbordindeling.</p>
+<label>Tekst<textarea id="text" rows="5"></textarea></label><div class="actions"><button class="btn" value="no">Annuleren</button><button class="btn primary" value="yes">Typen</button></div></form></dialog>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "Portal": {
+    "PublicUrl": "https://vmportal.voorbeeld.nl",
+    "SessionHours": 8
+  },
+  "Entra": {
+    "TenantId": "VUL-IN",
+    "ClientId": "VUL-IN",
+    "CertificateThumbprint": "",
+    "UserGroupId": "",
+    "AdminGroupId": ""
+  },
+  "Proxmox": {
+    "Hosts": [ "pve1.voorbeeld.nl", "pve2.voorbeeld.nl", "pve3.voorbeeld.nl", "pve4.voorbeeld.nl", "pve5.voorbeeld.nl" ],
+    "Username": "svc-portal@pve",
+    "CaCertificatePath": "C:\\ProgramData\\VmPortal\\pve-root-ca.pem"
+  }
+}
