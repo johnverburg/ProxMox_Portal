@@ -8,7 +8,8 @@ New-Item $pki, $dl -ItemType Directory -Force | Out-Null
 $name = 'vmportal.test'; $data = "$env:ProgramData\VmPortal"; $upd = "$env:ProgramData\VmPortalUpdate"
 function Step($t) { Write-Host "`n== $t" -ForegroundColor Cyan; $script:step = $t }
 function Run([scriptblock]$b) {
-    & $b 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable script:out | Out-Host
+    & $b 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines | Out-Host
+    $script:out = @($lines)
     if ($LASTEXITCODE) { throw "Exit code $LASTEXITCODE`n$(($out | Select-Object -Last 25) -join "`n")" }
 }
 
@@ -119,8 +120,8 @@ try {
 
     Step 'Manual: renew the Entra certificate'
     RunManual (ManualCode 'vmportal-entra-new.cer')
-    $newEntra = "$($manual | Select-Object -Last 1)".Trim()
-    if ($newEntra -notmatch '^[0-9A-F]{40}$' -or $newEntra -eq $entra) { throw "No new thumbprint: $newEntra" }
+    $newEntra = "$($manual | Where-Object { $_ -match '^\s*[0-9A-F]{40}\s*$' } | Select-Object -Last 1)".Trim()
+    if ($newEntra -notmatch '^[0-9A-F]{40}$' -or $newEntra -eq $entra) { throw "No new thumbprint: $($manual -join ' | ')" }
     $raw = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\Desktop\vmportal-entra-new.cer"), 'InsertLineBreaks')
     "-----BEGIN CERTIFICATE-----`n$raw`n-----END CERTIFICATE-----" | Set-Content "$pki/client.pem" # the simulated Entra now accepts only the new one
     RunManual ((ManualCode "`$thumb = '<thumbprint of the new Entra").Replace('<thumbprint of the new Entra certificate>', $newEntra))
