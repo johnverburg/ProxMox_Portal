@@ -20,15 +20,20 @@ public sealed class CertificateService(PortalOptions portal, EntraOptions entra,
     public static readonly TimeSpan WarnBefore = TimeSpan.FromDays(14);
     readonly SemaphoreSlim _gate = new(1, 1);
     CertificateOverview? _cache;
+    DateTimeOffset _started;
 
     public async Task<CertificateOverview> GetAsync(bool refresh, CancellationToken ct)
     {
+        var asked = DateTimeOffset.UtcNow;
         await _gate.WaitAsync(ct);
         try
         {
-            var age = DateTimeOffset.UtcNow - (_cache?.CheckedAt ?? DateTimeOffset.MinValue);
-            if (_cache is not null && age < (refresh ? TimeSpan.FromSeconds(3) : TimeSpan.FromMinutes(5))) return _cache;
-            return _cache = await CheckAsync(ct);
+            // A refresh always looks again; only a check that began while waiting for another one is recent enough.
+            if (_cache is not null && _started > (refresh ? asked : asked - TimeSpan.FromMinutes(5))) return _cache;
+            var started = DateTimeOffset.UtcNow;
+            _cache = await CheckAsync(ct);
+            _started = started;
+            return _cache;
         }
         finally { _gate.Release(); }
     }
