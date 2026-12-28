@@ -65,7 +65,7 @@ $entra.Thumbprint
 
 - Upload `vmportal-entra.cer` bij **App registrations > de app > Certificates & secrets > Certificates** (dus niet bij Enterprise applications).
 - Zet de thumbprint in `portal.json` bij `Entra.CertificateThumbprint`.
-- Na de vervaldatum kan niemand meer inloggen. Zet die datum in je agenda.
+- Na de vervaldatum kan niemand meer inloggen. Zet die datum in je agenda en zie [Certificaten vernieuwen](#certificaten-vernieuwen).
 
 ### 3. Server
 
@@ -136,7 +136,7 @@ Beheerders hebben bovenin een knop **Updates**. Die wordt geel als er een nieuwe
 - De portal zet alleen een verzoek klaar en kan zijn eigen programmabestanden niet wijzigen. De geplande taak "VM portal update" haalt de release op, vergelijkt hem met het SHA-256-controlegetal van GitHub, maakt een back-up en vervangt de bestanden. Start de nieuwe versie niet, dan komt de vorige terug.
 - **Wie in deze repository een release kan publiceren, kan na een klik van een beheerder code op de portalserver uitvoeren.** Beveilig het GitHub-account met MFA. Het controlegetal ontdekt een beschadigde download, geen gekaapt GitHub-account.
 - De knop werkt alleen zolang de repository openbaar is. Wil je hem niet, installeer dan met `-NoUpdater`.
-- Handmatig: download de nieuwe release en voer stap 3 opnieuw uit. Dat is ook één keer nodig vanaf versie 1.2.0 of ouder.
+- Handmatig: download de nieuwe release en voer stap 3 opnieuw uit. Gebruik nooit het installatiescript uit een oudere map, want dat zet de oude versie terug. Dat is ook één keer nodig vanaf versie 1.2.0 of ouder.
 - De maandelijkse .NET-updates (Hosting Bundle) installeer je zelf op de server.
 
 ## Problemen oplossen
@@ -228,9 +228,132 @@ dotnet C:\inetpub\VmPortal\VmPortal.dll set-secret Proxmox:Password
 Restart-WebAppPool VmPortal
 ```
 
-**De knop Updates vindt niets.** Kies **Updates > Opnieuw controleren**. Is GitHub niet bereikbaar, dan blokkeert de firewall de adressen uit stap 4. Blijft de update zelf wachten, kijk dan in Taakplanner naar "VM portal update" of voer `3-install.ps1` opnieuw uit.
+**De knop Updates vindt niets.** Kies **Updates > Opnieuw controleren**. Is GitHub niet bereikbaar, dan blokkeert de firewall de adressen uit stap 4. Blijft de update zelf wachten, kijk dan in Taakplanner naar "VM portal update" of voer `3-install.ps1` uit de nieuwste release opnieuw uit.
 
-**Het websitecertificaat vernieuwen.** Importeer het nieuwe en voer `3-install.ps1` opnieuw uit met de nieuwe `-TlsThumbprint`. Het Entra-certificaat verandert niet.
+## Certificaten vernieuwen
+
+Vernieuwen gaat vóór en na de vervaldatum op dezelfde manier. Doe het een paar weken eerder, dan merkt niemand er iets van. De nummers verwijzen naar de tabel "Welk certificaat gebruik je waar?".
+
+| Verlopen | Wat je merkt | Oplossing |
+|---|---|---|
+| 1. Website | De browser waarschuwt dat de verbinding niet privé is en gaat niet verder | A |
+| 2. Entra | Niemand kan inloggen: "Geen toegang" met `?reason=signin`. Wie al is ingelogd, kan door tot het einde van de sessie | B |
+| Entra client secret, als je dat gebruikt | Hetzelfde als bij 2, met `AADSTS7000222` in de meldingen | C |
+| Certificaat op de Proxmox-hosts | "Het virtualisatieplatform is nu niet bereikbaar" | D |
+
+VM's blijven in alle gevallen gewoon aan. Beheerders kunnen altijd in Proxmox zelf terecht.
+
+**Alle vervaldatums bekijken** (portalserver, Windows PowerShell 5.1 als administrator):
+
+```powershell
+Import-Module WebAdministration
+$settings = Get-Content C:\ProgramData\VmPortal\portal.json -Raw | ConvertFrom-Json
+$used = [ordered]@{
+    'Website (TLS)' = (Get-WebBinding -Name VmPortal -Protocol https).certificateHash
+    'Entra'         = $settings.Entra.CertificateThumbprint
+}
+foreach ($name in $used.Keys) {
+    $c = Get-Item "Cert:\LocalMachine\My\$($used[$name])" -ErrorAction SilentlyContinue
+    if ($c) { '{0,-28} {1:yyyy-MM-dd}  {2}' -f $name, $c.NotAfter, $c.Thumbprint } else { '{0,-28} not found' -f $name }
+}
+foreach ($h in $settings.Proxmox.Hosts) {
+    try {
+        $t = New-Object Net.Sockets.TcpClient
+        if (-not $t.ConnectAsync($h, 8006).Wait(4000)) { throw 'port 8006 cannot be reached' }
+        $s = New-Object Net.Security.SslStream($t.GetStream(), $false, { $true })
+        $s.AuthenticateAsClient($h)
+        $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $s.RemoteCertificate
+        '{0,-28} {1:yyyy-MM-dd}  {2}' -f $h, $c.NotAfter, $c.Thumbprint
+    } catch { "$h FAILED: $($_.Exception.GetBaseException().Message)" } finally { $t.Close() }
+}
+```
+
+Een wildcardcertificaat wordt vaak voor de website én de Proxmox-hosts gebruikt. Doe dan A **en** D.
+
+### A. Websitecertificaat (1)
+
+Op de portalserver, als administrator. Zet de nieuwe `.pfx` eerst in `C:\Temp`:
+
+```powershell
+$new = Import-PfxCertificate -FilePath C:\Temp\website-new.pfx -CertStoreLocation Cert:\LocalMachine\My -Password (Read-Host "Wachtwoord" -AsSecureString)
+Import-Module WebAdministration
+(Get-WebBinding -Name VmPortal -Protocol https).AddSslCertificate($new.Thumbprint, 'My')
+Remove-Item C:\Temp\website-new.pfx
+```
+
+Dit werkt direct, zonder herstart. In Entra ID en `portal.json` verandert niets.
+
+### B. Entra-certificaat (2)
+
+**1. Maak een nieuw certificaat**, op de portalserver als administrator:
+
+```powershell
+$new = New-SelfSignedCertificate -Subject "CN=VM portal Entra $(Get-Date -Format yyyy)" -CertStoreLocation Cert:\LocalMachine\My -Provider "Microsoft Software Key Storage Provider" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(2)
+Export-Certificate -Cert $new -FilePath "$env:USERPROFILE\Desktop\vmportal-entra-new.cer"
+$new.Thumbprint
+```
+
+**2. Upload** `vmportal-entra-new.cer` in Entra: **App registrations > de app > Certificates & secrets > Certificates > Upload certificate**. Laat het oude nog even staan; ze werken naast elkaar.
+
+**3. Schakel over**, met de thumbprint uit punt 1. Dit geeft de app pool leesrecht op de nieuwe sleutel, past `portal.json` aan en herstart de portal:
+
+```powershell
+$thumb = '<thumbprint van het nieuwe Entra-certificaat>'
+$cert = Get-Item "Cert:\LocalMachine\My\$thumb" -ErrorAction Stop
+$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+icacls "$env:ProgramData\Microsoft\Crypto\Keys\$($key.Key.UniqueName)" /grant "IIS AppPool\VmPortal:(R)"
+$f = 'C:\ProgramData\VmPortal\portal.json'
+(Get-Content $f -Raw) -replace '("CertificateThumbprint"\s*:\s*)"[^"]*"', ('$1"' + $thumb + '"') | Set-Content $f -Encoding utf8
+Restart-WebAppPool VmPortal
+```
+
+**4. Test en ruim op.** Meld je af en log opnieuw in. Lukt dat, verwijder dan het oude certificaat in Entra en op de server:
+
+```powershell
+Remove-Item 'Cert:\LocalMachine\My\<thumbprint van het oude Entra-certificaat>' -DeleteKey
+```
+
+Zet de nieuwe vervaldatum in je agenda.
+
+### C. Entra client secret
+
+Maak een nieuw secret bij **Certificates & secrets > Client secrets** en kopieer de **Value**, niet de Secret ID. Daarna op de portalserver, als administrator:
+
+```powershell
+dotnet C:\inetpub\VmPortal\VmPortal.dll set-secret Entra:ClientSecret
+Restart-WebAppPool VmPortal
+```
+
+### D. Certificaat op de Proxmox-hosts
+
+**Een eigen certificaat, zoals een wildcard** (`CaCertificatePath` is `""`). Vervang het op elke host. In de Proxmox-interface: **host > System > Certificates > Upload Custom Certificate**, met de private key en het certificaat inclusief de tussencertificaten.
+
+Of in de shell van elke host, als root. Maak eerst van de `.pfx` de bestanden die Proxmox nodig heeft; elk commando vraagt om het wachtwoord van de `.pfx`:
+
+```bash
+umask 077
+openssl pkcs12 -in website-new.pfx -clcerts -nokeys | openssl x509 > fullchain.pem
+openssl pkcs12 -in website-new.pfx -cacerts -nokeys | sed -n '/BEGIN CERT/,/END CERT/p' >> fullchain.pem
+openssl pkcs12 -in website-new.pfx -nocerts -nodes | openssl pkey > key.pem
+```
+
+Installeer ze daarna en verwijder de bestanden, want `key.pem` is niet beveiligd:
+
+```bash
+pvenode cert set fullchain.pem key.pem --force 1 --restart 1
+pvenode cert info
+rm website-new.pfx fullchain.pem key.pem
+```
+
+`pvenode` herstart alleen de webinterface van die host; VM's blijven aan. Op de portalserver verandert niets, zolang Windows de uitgever van het nieuwe certificaat vertrouwt.
+
+**Het standaardcertificaat van Proxmox** (`CaCertificatePath` wijst naar `pve-root-ca.pem`). Proxmox vernieuwt dat zelf tijdens de dagelijkse updatetaak, vanaf twee weken voor de vervaldatum. Is ook de CA van het cluster veranderd, vervang dan het bestand (3) op de portalserver. Toon het nieuwe op een host:
+
+```bash
+cat /etc/pve/pve-root-ca.pem
+```
+
+Sla het op als `C:\ProgramData\VmPortal\pve-root-ca.pem` en voer `Restart-WebAppPool VmPortal` uit.
 
 ## Goed om te weten
 

@@ -131,7 +131,8 @@ $entra.Thumbprint
 - Upload `vmportal-entra.cer` under **App registrations > your app > Certificates & secrets >
   Certificates** (not under Enterprise applications).
 - Put the thumbprint in `portal.json` as `Entra.CertificateThumbprint` in step 4.
-- Nobody can sign in after it expires. Put the date in your calendar.
+- Nobody can sign in after it expires. Put the date in your calendar and see
+  [Renewing certificates](#renewing-certificates).
 
 ### Step 3: Prepare the server
 
@@ -234,7 +235,8 @@ Good to know about this:
 - The helper never replaces itself. If a release changes it, the portal tells you to run the install
   script once.
 
-**By hand:** download the new release and repeat step 4. This is also needed once to get the button
+**By hand:** download the new release and repeat step 4. Never run the install script from an older
+folder: that puts the older version back. This is also needed once to get the button
 when you come from version 1.2.0 or older.
 
 Install the monthly .NET updates (Hosting Bundle) on the server as usual; the button does not do that.
@@ -367,12 +369,143 @@ Restart-WebAppPool VmPortal
 
 Choose **Updates > Check again**. "GitHub cannot be reached" means that the firewall blocks the
 addresses in step 5. Does the update itself keep waiting? Look at the task "VM portal update" in Task
-Scheduler, or run `3-install.ps1` again.
+Scheduler, or run `3-install.ps1` from the latest release again.
 
-### Renewing the website certificate
+## Renewing certificates
 
-Import the new one as in step 3 and run `3-install.ps1` again with the new `-TlsThumbprint`. The Entra
-certificate does not change.
+Renewing works the same before and after the expiry date. Do it a few weeks early and nobody notices.
+The numbers refer to [Which certificate goes where](#which-certificate-goes-where).
+
+| Expired | What you notice | Solution |
+|---|---|---|
+| 1. Website | The browser warns that the connection is not private and refuses to continue | [A](#a-website-certificate-1) |
+| 2. Entra | Nobody can sign in: "No access" with `?reason=signin`. People who are already signed in can go on until their session ends | [B](#b-entra-certificate-2) |
+| Entra client secret, if you use one | The same as 2, with `AADSTS7000222` in the messages | [C](#c-entra-client-secret) |
+| Certificate on the Proxmox hosts | "The virtualization platform cannot be reached" | [D](#d-certificate-on-the-proxmox-hosts) |
+
+VMs keep running in all cases. Administrators can always use Proxmox itself.
+
+**See all expiry dates** (portal server, Windows PowerShell 5.1 as administrator):
+
+```powershell
+Import-Module WebAdministration
+$settings = Get-Content C:\ProgramData\VmPortal\portal.json -Raw | ConvertFrom-Json
+$used = [ordered]@{
+    'Website (TLS)' = (Get-WebBinding -Name VmPortal -Protocol https).certificateHash
+    'Entra'         = $settings.Entra.CertificateThumbprint
+}
+foreach ($name in $used.Keys) {
+    $c = Get-Item "Cert:\LocalMachine\My\$($used[$name])" -ErrorAction SilentlyContinue
+    if ($c) { '{0,-28} {1:yyyy-MM-dd}  {2}' -f $name, $c.NotAfter, $c.Thumbprint } else { '{0,-28} not found' -f $name }
+}
+foreach ($h in $settings.Proxmox.Hosts) {
+    try {
+        $t = New-Object Net.Sockets.TcpClient
+        if (-not $t.ConnectAsync($h, 8006).Wait(4000)) { throw 'port 8006 cannot be reached' }
+        $s = New-Object Net.Security.SslStream($t.GetStream(), $false, { $true })
+        $s.AuthenticateAsClient($h)
+        $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $s.RemoteCertificate
+        '{0,-28} {1:yyyy-MM-dd}  {2}' -f $h, $c.NotAfter, $c.Thumbprint
+    } catch { "$h FAILED: $($_.Exception.GetBaseException().Message)" } finally { $t.Close() }
+}
+```
+
+A wildcard certificate is often used for both the website and the Proxmox hosts. Then do A **and** D.
+
+### A. Website certificate (1)
+
+On the portal server, as administrator. Put the new `.pfx` in `C:\Temp` first:
+
+```powershell
+$new = Import-PfxCertificate -FilePath C:\Temp\website-new.pfx -CertStoreLocation Cert:\LocalMachine\My -Password (Read-Host "Password" -AsSecureString)
+Import-Module WebAdministration
+(Get-WebBinding -Name VmPortal -Protocol https).AddSslCertificate($new.Thumbprint, 'My')
+Remove-Item C:\Temp\website-new.pfx
+```
+
+The change works at once, without a restart. Nothing changes in Entra ID or `portal.json`.
+
+### B. Entra certificate (2)
+
+**1. Make a new one**, on the portal server as administrator:
+
+```powershell
+$new = New-SelfSignedCertificate -Subject "CN=VM portal Entra $(Get-Date -Format yyyy)" -CertStoreLocation Cert:\LocalMachine\My -Provider "Microsoft Software Key Storage Provider" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(2)
+Export-Certificate -Cert $new -FilePath "$env:USERPROFILE\Desktop\vmportal-entra-new.cer"
+$new.Thumbprint
+```
+
+**2. Upload** `vmportal-entra-new.cer` in Entra: **App registrations > your app > Certificates & secrets >
+Certificates > Upload certificate**. Leave the old one there for now; both work side by side.
+
+**3. Switch over**, with the thumbprint from step 1. This gives the app pool read access to the new key,
+changes `portal.json` and restarts the portal:
+
+```powershell
+$thumb = '<thumbprint of the new Entra certificate>'
+$cert = Get-Item "Cert:\LocalMachine\My\$thumb" -ErrorAction Stop
+$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+icacls "$env:ProgramData\Microsoft\Crypto\Keys\$($key.Key.UniqueName)" /grant "IIS AppPool\VmPortal:(R)"
+$f = 'C:\ProgramData\VmPortal\portal.json'
+(Get-Content $f -Raw) -replace '("CertificateThumbprint"\s*:\s*)"[^"]*"', ('$1"' + $thumb + '"') | Set-Content $f -Encoding utf8
+Restart-WebAppPool VmPortal
+```
+
+**4. Test and clean up.** Sign out and in again. Does that work? Then delete the old certificate in Entra
+and on the server:
+
+```powershell
+Remove-Item 'Cert:\LocalMachine\My\<thumbprint of the old Entra certificate>' -DeleteKey
+```
+
+Put the new expiry date in your calendar.
+
+### C. Entra client secret
+
+Make a new secret under **Certificates & secrets > Client secrets** and copy its **Value**, not the Secret
+ID. Then, on the portal server as administrator:
+
+```powershell
+dotnet C:\inetpub\VmPortal\VmPortal.dll set-secret Entra:ClientSecret
+Restart-WebAppPool VmPortal
+```
+
+### D. Certificate on the Proxmox hosts
+
+**Your own certificate, such as a wildcard** (`CaCertificatePath` is `""`). Replace it on every host.
+In the Proxmox interface: **host > System > Certificates > Upload Custom Certificate**, with the private
+key and the certificate including the intermediate certificates.
+
+Or in the shell of each host, as root. First turn the `.pfx` into the files Proxmox needs; each command
+asks for the password of the `.pfx`:
+
+```bash
+umask 077
+openssl pkcs12 -in website-new.pfx -clcerts -nokeys | openssl x509 > fullchain.pem
+openssl pkcs12 -in website-new.pfx -cacerts -nokeys | sed -n '/BEGIN CERT/,/END CERT/p' >> fullchain.pem
+openssl pkcs12 -in website-new.pfx -nocerts -nodes | openssl pkey > key.pem
+```
+
+Then install them and remove the files, because `key.pem` is not protected:
+
+```bash
+pvenode cert set fullchain.pem key.pem --force 1 --restart 1
+pvenode cert info
+rm website-new.pfx fullchain.pem key.pem
+```
+
+`pvenode` restarts only the web interface of that host; VMs keep running. Nothing changes on the portal
+server, as long as Windows trusts the issuer of the new certificate.
+
+**The standard certificate of Proxmox** (`CaCertificatePath` points to `pve-root-ca.pem`). Proxmox renews
+it by itself during its daily update task, starting two weeks before it expires. Did the CA of the
+cluster change too? Then replace the file (3) on the portal server. Show the new one on a host:
+
+```bash
+cat /etc/pve/pve-root-ca.pem
+```
+
+Save it as `C:\ProgramData\VmPortal\pve-root-ca.pem` and run `Restart-WebAppPool VmPortal`.
 
 ## Good to know
 

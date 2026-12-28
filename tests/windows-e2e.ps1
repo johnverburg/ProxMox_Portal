@@ -8,7 +8,8 @@ New-Item $pki, $dl -ItemType Directory -Force | Out-Null
 $name = 'vmportal.test'; $data = "$env:ProgramData\VmPortal"; $upd = "$env:ProgramData\VmPortalUpdate"
 function Step($t) { Write-Host "`n== $t" -ForegroundColor Cyan; $script:step = $t }
 function Run([scriptblock]$b) {
-    & $b 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable out | Out-Host
+    & $b 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines | Out-Host
+    $script:out = @($lines)
     if ($LASTEXITCODE) { throw "Exit code $LASTEXITCODE`n$(($out | Select-Object -Last 25) -join "`n")" }
 }
 
@@ -92,6 +93,47 @@ try {
     Publish '99.0.2'; Run { node "$PSScriptRoot/e2e-client.mjs" update 99.0.2 failed }
     Step 'Update button: altered package is refused'
     Publish '99.0.3' ('0' * 64); Run { node "$PSScriptRoot/e2e-client.mjs" update 99.0.3 failed }
+    # The renewal commands are taken literally from README.md, so the manual cannot drift from what works.
+    function ManualCode($contains) {
+        $block = [regex]::Matches($readme, '(?s)```powershell\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_.Contains($contains) } | Select-Object -First 1
+        if (-not $block) { throw "Not in README.md: $contains" }
+        $block
+    }
+    function RunManual($code) {
+        Set-Content "$tmp/manual.ps1" ("`$ErrorActionPreference = 'Stop'`n" + $code) -Encoding utf8BOM
+        Run { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$tmp/manual.ps1" }
+        $script:manual = $out
+    }
+    Step 'Manual: renew the website certificate'
+    Push-Location $pki
+    Set-Content ext.txt "subjectAltName=DNS:$name"
+    Run { & $ssl req -newkey rsa:2048 -nodes -keyout new.key -out r.csr -subj '/CN=renewed' 2>$null }
+    Run { & $ssl x509 -req -in r.csr -CA web-ca.pem -CAkey web-ca.key -CAcreateserial -days 6 -out new.pem -extfile ext.txt 2>$null }
+    New-Item C:\Temp -ItemType Directory -Force | Out-Null
+    Run { & $ssl pkcs12 -export -inkey new.key -in new.pem -out C:\Temp\website-new.pfx -passout pass:x }
+    Pop-Location
+    RunManual ((ManualCode 'AddSslCertificate($new.Thumbprint').Replace('(Read-Host "Password" -AsSecureString)', '(ConvertTo-SecureString x -AsPlainText -Force)'))
+    $expected = (Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=renewed').Thumbprint
+    $tcp = [Net.Sockets.TcpClient]::new($name, 443); $tlsStream = [Net.Security.SslStream]::new($tcp.GetStream()); $tlsStream.AuthenticateAsClient($name)
+    $served = $tlsStream.RemoteCertificate.GetCertHashString(); $tcp.Close()
+    if ($served -ne $expected) { throw "The website still serves $served instead of $expected" }
+
+    Step 'Manual: renew the Entra certificate'
+    RunManual (ManualCode 'vmportal-entra-new.cer')
+    $newEntra = "$($manual | Where-Object { $_ -match '^\s*[0-9A-F]{40}\s*$' } | Select-Object -Last 1)".Trim()
+    if ($newEntra -notmatch '^[0-9A-F]{40}$' -or $newEntra -eq $entra) { throw "No new thumbprint: $($manual -join ' | ')" }
+    $raw = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\Desktop\vmportal-entra-new.cer"), 'InsertLineBreaks')
+    "-----BEGIN CERTIFICATE-----`n$raw`n-----END CERTIFICATE-----" | Set-Content "$pki/client.pem" # the simulated Entra now accepts only the new one
+    RunManual ((ManualCode "`$thumb = '<thumbprint of the new Entra").Replace('<thumbprint of the new Entra certificate>', $newEntra))
+    RunManual ((ManualCode '-DeleteKey').Replace('<thumbprint of the old Entra certificate>', $entra))
+    Start-Sleep 5
+    Run { node "$PSScriptRoot/e2e-client.mjs" login }
+
+    Step 'Manual: expiry dates'
+    RunManual (ManualCode "'Website (TLS)'")
+    $dates = @($manual | Where-Object { $_ -match '\d{4}-\d\d-\d\d  [0-9A-F]{40}' })
+    if ($dates.Count -ne 3 -or "$dates" -notmatch $expected -or "$dates" -notmatch $newEntra) { throw "Unexpected overview: $($manual -join ' | ')" }
+
     Step 'Rights of the app pool'
     $acl = (icacls $upd) + (icacls "$upd\update.ps1") + (icacls "$upd\config.json") + (icacls 'C:\inetpub\VmPortal')
     if ($acl | Select-String 'IIS AppPool\\VmPortal:.*\((F|M|W|WD)\)') { throw "App pool has too many rights: $acl" }

@@ -1,4 +1,4 @@
-// Signs in through the simulated Entra ID and checks the running portal. Usage: node e2e-client.mjs basic | update <version> <ok|failed>
+// Signs in through the simulated Entra ID and checks the running portal. Usage: node e2e-client.mjs basic | login | update <version> <ok|failed>
 import https from 'node:https';
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // test certificates only
 const BASE = process.env.E2E_URL, IDP = 'https://localhost:9443';
@@ -36,6 +36,7 @@ const [mode, version, expected] = process.argv.slice(2);
 const admin = await login('beheer');
 const me = await admin.call('GET', '/me');
 assert(me.status === 200 && me.body.isAdmin, 'administrator signs in through Entra ID', me);
+if (mode === 'login') process.exit(0);
 if (mode === 'basic') {
   const vms = await admin.call('GET', '/vms');
   assert(vms.status === 200 && vms.body.length > 10, 'VMs are listed over TLS with the cluster CA', vms);
