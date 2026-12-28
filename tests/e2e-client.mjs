@@ -1,4 +1,4 @@
-// Signs in through the simulated Entra ID and checks the running portal. Usage: node e2e-client.mjs basic | login | update <version> <ok|failed>
+// Signs in through the simulated Entra ID and checks the running portal. Usage: node e2e-client.mjs basic | login | certs <kind> <thumbprint> | update <version> <ok|failed>
 import https from 'node:https';
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // test certificates only
 const BASE = process.env.E2E_URL, IDP = 'https://localhost:9443';
@@ -37,6 +37,13 @@ const admin = await login('beheer');
 const me = await admin.call('GET', '/me');
 assert(me.status === 200 && me.body.isAdmin, 'administrator signs in through Entra ID', me);
 if (mode === 'login') process.exit(0);
+if (mode === 'certs') { // certs <kind> <thumbprint>: the portal must notice a renewed certificate by itself
+  const c = await admin.call('GET', '/admin/certificates?refresh=true');
+  const found = c.body.items.filter(i => i.kind === version);
+  assert(found.length === 1 && found[0].thumbprint === expected && found[0].state !== 'error', `${version} certificate in use is detected`, c.body);
+  assert(!/pve\d|localhost/.test(JSON.stringify(c.body.items.filter(i => i.kind === 'hosts'))), 'hosts are not named');
+  process.exit(0);
+}
 if (mode === 'basic') {
   const vms = await admin.call('GET', '/vms');
   assert(vms.status === 200 && vms.body.length > 10, 'VMs are listed over TLS with the cluster CA', vms);

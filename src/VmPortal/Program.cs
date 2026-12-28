@@ -30,7 +30,7 @@ Need(proxmox.Hosts.Length > 0 && proxmox.Password.Length > 0, "fill in Proxmox:H
 var services = builder.Services;
 Secrets.Configure(services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(Secrets.DataPath, "keys"))));
 var credential = new EntraCredential(entra);
-services.AddSingleton(portal).AddSingleton(entra).AddSingleton(proxmox).AddSingleton(credential).AddSingleton(updates).AddSingleton<UpdateService>()
+services.AddSingleton(portal).AddSingleton(entra).AddSingleton(proxmox).AddSingleton(credential).AddSingleton(updates).AddSingleton<UpdateService>().AddSingleton<CertificateService>()
     .AddSingleton<Store>().AddSingleton<AuditLog>().AddSingleton<EntraDirectory>().AddSingleton<MembershipCheck>()
     .AddSingleton<ProxmoxClient>().AddSingleton<HostNameFilter>().AddSingleton<VmService>()
     .AddSingleton<TaskTracker>().AddSingleton<HardwareService>().AddSingleton<ConsoleService>();

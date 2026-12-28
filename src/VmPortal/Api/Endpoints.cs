@@ -143,6 +143,7 @@ public static partial class Endpoints
         var a = api.MapGroup("/admin").RequireAuthorization(Roles.Admin);
         a.MapGet("/create-choices", (HardwareService h, CancellationToken ct) => h.CreateChoicesAsync(ct));
         a.MapGet("/audit", (AuditLog log, string? search, string[]? also) => log.Read(300, search, also ?? []));
+        a.MapGet("/certificates", (CertificateService s, bool? refresh, CancellationToken ct) => s.GetAsync(refresh == true, ct));
         a.MapGet("/update", (UpdateService u, bool? refresh, CancellationToken ct) => u.GetAsync(refresh == true, ct));
         a.MapPost("/update", async (UpdateRequest r, HttpContext c, UpdateService u, CancellationToken ct) => { await u.StartAsync(Me(c), r.Version, ct); return new { started = true }; });
         a.MapGet("/limits", (Store s) => s.Limits);

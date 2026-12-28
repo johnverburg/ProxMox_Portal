@@ -30,6 +30,7 @@ a dark theme. Dutch manual: [README.nl.md](README.nl.md).
 | Create, clone and delete VMs | no | yes |
 | Rights, limits and activity log | no | yes |
 | Update the portal with one button | no | yes |
+| See the certificates and their expiry dates | no | yes |
 
 - An Entra group decides who can sign in, and who is a user or an administrator.
 - Administrators tick the VMs per user. Withdrawing a right also closes an open console.
@@ -385,7 +386,12 @@ The numbers refer to [Which certificate goes where](#which-certificate-goes-wher
 
 VMs keep running in all cases. Administrators can always use Proxmox itself.
 
-**See all expiry dates** (portal server, Windows PowerShell 5.1 as administrator):
+**The portal warns you itself.** Administrators see a block for each certificate at the top right: green
+while it is valid, red from two weeks before the expiry date. Click a block for the details. The portal
+looks at the certificates that are really in use, so a renewed one shows up by itself within five minutes.
+Hosts are numbered in the order of `portal.json`. Only a client secret cannot be shown.
+
+**See all expiry dates in PowerShell** (portal server, Windows PowerShell 5.1 as administrator):
 
 ```powershell
 Import-Module WebAdministration

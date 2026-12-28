@@ -243,7 +243,9 @@ Vernieuwen gaat vóór en na de vervaldatum op dezelfde manier. Doe het een paar
 
 VM's blijven in alle gevallen gewoon aan. Beheerders kunnen altijd in Proxmox zelf terecht.
 
-**Alle vervaldatums bekijken** (portalserver, Windows PowerShell 5.1 als administrator):
+**De portal waarschuwt zelf.** Beheerders zien rechtsboven een blokje per certificaat: groen zolang het geldig is, rood vanaf twee weken voor de vervaldatum. Klik op een blokje voor de details. De portal kijkt naar de certificaten die echt in gebruik zijn, dus een vernieuwd certificaat verschijnt vanzelf binnen vijf minuten. De hosts zijn genummerd in de volgorde van `portal.json`. Alleen een client secret kan de portal niet tonen.
+
+**Alle vervaldatums bekijken in PowerShell** (portalserver, Windows PowerShell 5.1 als administrator):
 
 ```powershell
 Import-Module WebAdministration

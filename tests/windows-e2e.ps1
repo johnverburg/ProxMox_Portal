@@ -104,6 +104,9 @@ try {
         Run { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$tmp/manual.ps1" }
         $script:manual = $out
     }
+    Step 'Certificates are detected'
+    Run { node "$PSScriptRoot/e2e-client.mjs" certs website $tls.Thumbprint }
+    Run { node "$PSScriptRoot/e2e-client.mjs" certs entra "$entra" }
     Step 'Manual: renew the website certificate'
     Push-Location $pki
     Set-Content ext.txt "subjectAltName=DNS:$name"
@@ -117,6 +120,7 @@ try {
     $tcp = [Net.Sockets.TcpClient]::new($name, 443); $tlsStream = [Net.Security.SslStream]::new($tcp.GetStream()); $tlsStream.AuthenticateAsClient($name)
     $served = $tlsStream.RemoteCertificate.GetCertHashString(); $tcp.Close()
     if ($served -ne $expected) { throw "The website still serves $served instead of $expected" }
+    Run { node "$PSScriptRoot/e2e-client.mjs" certs website $expected }
 
     Step 'Manual: renew the Entra certificate'
     RunManual (ManualCode 'vmportal-entra-new.cer')
@@ -128,6 +132,7 @@ try {
     RunManual ((ManualCode '-DeleteKey').Replace('<thumbprint of the old Entra certificate>', $entra))
     Start-Sleep 5
     Run { node "$PSScriptRoot/e2e-client.mjs" login }
+    Run { node "$PSScriptRoot/e2e-client.mjs" certs entra $newEntra }
 
     Step 'Manual: expiry dates'
     RunManual (ManualCode "'Website (TLS)'")
