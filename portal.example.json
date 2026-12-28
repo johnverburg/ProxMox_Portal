@@ -4,8 +4,8 @@
     "SessionHours": 8
   },
   "Entra": {
-    "TenantId": "VUL-IN",
-    "ClientId": "VUL-IN",
+    "TenantId": "FILL-IN",
+    "ClientId": "FILL-IN",
     "CertificateThumbprint": "",
     "UserGroupId": "",
     "AdminGroupId": ""

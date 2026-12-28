@@ -34,9 +34,15 @@ try {
         Run { & $ssl req -newkey rsa:2048 -nodes -keyout "$($c[0]).key" -out r.csr -subj "/CN=$($c[0])" 2>$null }
         Run { & $ssl x509 -req -in r.csr -CA "$($c[1])-ca.pem" -CAkey "$($c[1])-ca.key" -CAcreateserial -days 5 -out "$($c[0]).pem" -extfile ext.txt 2>$null }
     }
-    Copy-Item web.pem client.pem
     Run { & $ssl pkcs12 -export -inkey web.key -in web.pem -out web.pfx -passout pass:x }
     Pop-Location
+    # The Entra certificate, made with exactly the command from README.md. The installer must give the app pool access to its key.
+    $readme = Get-Content "$root/README.md" -Raw
+    if ($readme -notmatch '(?m)^\$entra = (New-SelfSignedCertificate .+)$') { throw 'The certificate command is missing in README.md.' }
+    $entra = powershell.exe -NoProfile -Command "($($Matches[1].Trim())).Thumbprint"
+    if ("$entra" -notmatch '^[0-9A-F]{40}$') { throw "Making the Entra certificate failed: $entra" }
+    $raw = [Convert]::ToBase64String((Get-Item "Cert:\LocalMachine\My\$entra").RawData, 'InsertLineBreaks')
+    "-----BEGIN CERTIFICATE-----`n$raw`n-----END CERTIFICATE-----" | Set-Content "$pki/client.pem"
     Import-Certificate "$pki/web-ca.pem" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
     $tls = Import-PfxCertificate "$pki/web.pfx" -CertStoreLocation Cert:\LocalMachine\My -Password (ConvertTo-SecureString x -AsPlainText -Force)
     Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 $name"
@@ -57,13 +63,12 @@ try {
     New-Item $data -ItemType Directory -Force | Out-Null
     Copy-Item "$pki/pve-ca.pem" "$data\pve-root-ca.pem"
     @{ Portal = @{ PublicUrl = "https://$name" }
-       Entra = @{ TenantId = '11111111-1111-1111-1111-111111111111'; ClientId = '22222222-2222-2222-2222-222222222222'; UserGroupId = 'b1'; AdminGroupId = 'a1'; Authority = 'https://localhost:9443'; GraphUrl = 'https://localhost:9443' }
+       Entra = @{ TenantId = '11111111-1111-1111-1111-111111111111'; ClientId = '22222222-2222-2222-2222-222222222222'; CertificateThumbprint = $entra; UserGroupId = 'b1'; AdminGroupId = 'a1'; Authority = 'https://localhost:9443'; GraphUrl = 'https://localhost:9443' }
        Update = @{ ApiUrl = 'https://localhost:9443/release' }
        Proxmox = @{ Hosts = @('localhost'); CaCertificatePath = "$data\pve-root-ca.pem" } } | ConvertTo-Json -Depth 5 | Set-Content "$data\portal.json"
     Expand-Archive "$tmp/VmPortal-$current.zip" "$tmp/install"
     $pkg = "$tmp/install/VmPortal-$current"
     Run { 'test-password' | dotnet "$pkg/publish/VmPortal.dll" set-secret Proxmox:Password }
-    Run { 's3cret' | dotnet "$pkg/publish/VmPortal.dll" set-secret Entra:ClientSecret }
 
     Step 'Install script'
     Run { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$pkg/scripts/3-install.ps1" -HostName $name -TlsThumbprint $tls.Thumbprint }

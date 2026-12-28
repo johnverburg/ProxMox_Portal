@@ -162,7 +162,7 @@ app.Use(async (c, next) =>
     if (!HttpMethods.IsGet(c.Request.Method) && !HttpMethods.IsHead(c.Request.Method) || c.WebSockets.IsWebSocketRequest || path.StartsWithSegments("/ws"))
         if (!string.Equals(c.Request.Headers.Origin, portal.Origin, StringComparison.OrdinalIgnoreCase)) { c.Response.StatusCode = 403; return; }
     string[] open = ["/health", "/no-access.html", "/signed-out.html", "/style.css", "/favicon.svg",
-        "/js/page.js", "/js/i18n.js", "/js/en.js"];
+        "/js/theme.js", "/js/page.js", "/js/i18n.js", "/js/en.js"];
     if (!open.Contains(path.Value) && PortalUser.From(c.User) is null)
     {
         if (isApi) c.Response.StatusCode = 401;

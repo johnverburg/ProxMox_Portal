@@ -109,6 +109,24 @@ if (-not (Test-Path $config)) {
     Write-Host "Fill in $config and save it." -ForegroundColor Yellow
     Start-Process notepad.exe $config -Wait
 }
+$settings = Get-Content $config -Raw
+if ($settings -match 'FILL-IN|VUL-IN') { throw "$config still contains FILL-IN. Fill in all values and run this script again." }
+$entraThumbprint = ($settings | ConvertFrom-Json).Entra.CertificateThumbprint -replace '[^0-9A-Fa-f]', ''
+if ($entraThumbprint) {
+    # The portal signs in to Entra ID with this certificate, so the app pool must be able to read its private key.
+    try {
+        if ($entraThumbprint -eq $TlsThumbprint) { Write-Warning 'Entra.CertificateThumbprint is the TLS certificate of the website. Better use a separate certificate, see README.md.' }
+        $entra = Get-Item "Cert:\LocalMachine\My\$entraThumbprint"
+        $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($entra)
+        if (-not $key) { throw 'the certificate has no private key on this server' }
+        $keyName = if ($key -is [Security.Cryptography.RSACng]) { $key.Key.UniqueName } else { $key.CspKeyContainerInfo.UniqueKeyContainerName }
+        $keyFile = 'Keys', 'RSA\MachineKeys' | ForEach-Object { Join-Path $env:ProgramData "Microsoft\Crypto\$_\$keyName" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $keyFile) { throw 'the private key is not stored on this server' }
+        icacls $keyFile /grant "IIS AppPool\${SiteName}:(R)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'read access to the private key could not be given' }
+        Write-Host '   The app pool may read the private key of the Entra certificate.'
+    } catch { Write-Warning "Signing in will not work yet with the Entra certificate ${entraThumbprint}: $($_.Exception.Message). See 'Troubleshooting' in README.md." }
+}
 if (-not (Test-Path (Join-Path $data 'secrets.json'))) {
     & $dotnet (Join-Path $InstallPath 'VmPortal.dll') set-secret Proxmox:Password
     if ($LASTEXITCODE -ne 0) { throw 'The Proxmox password was not saved.' }

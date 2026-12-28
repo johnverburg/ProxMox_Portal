@@ -1,6 +1,6 @@
 // English texts. UI = texts of the pages, SERVER = texts the server sends (errors, tasks, activity log).
 export const UI = {
-  'Naar inhoud': 'Skip to content', 'Hoofdmenu': 'Main menu', 'Afmelden': 'Sign out', 'Taal': 'Language', 'Bijgewerkt om {0}': 'Updated at {0}',
+  'Naar inhoud': 'Skip to content', 'Hoofdmenu': 'Main menu', 'Afmelden': 'Sign out', 'Taal': 'Language', 'Thema': 'Theme', 'Standaardthema': 'Default theme', 'Donker thema': 'Dark theme', 'Bijgewerkt om {0}': 'Updated at {0}',
   'Geen toegang – VM portal': 'No access – VM portal', 'Geen toegang': 'No access',
   'Je account heeft geen toegang tot deze portal, of het inloggen is niet gelukt. Vraag een beheerder om je toe te voegen aan de portalgroep.': 'Your account has no access to this portal, or signing in failed. Ask an administrator to add you to the portal group.',
   'Opnieuw proberen': 'Try again', 'Je bent afgemeld – VM portal': 'You are signed out – VM portal', 'Je bent afgemeld': 'You are signed out',

@@ -1,7 +1,7 @@
 /* House style of the Johnny Bravo apps (LAN Scanner, OSINT, IAS Viewer): same colours, sizes and controls. */
-:root{color-scheme:light dark;--bg:#fff;--chrome:#f0f0f2;--field:#fff;--card:#fff;--line:#d8d8de;--line-soft:#ececf0;--text:#1c1c1e;--muted:#696971;--blonde:#ffc629;--blonde-ink:#1c1c1e;--blonde-wash:rgba(255,198,41,.2);--up:#1c9a4a;--down:#d63a3a;--warn:#8a5f00;--row-hover:rgba(0,0,0,.035);--focus:#b07d00;
+:root{color-scheme:light;--bg:#fff;--chrome:#f0f0f2;--field:#fff;--card:#fff;--line:#d8d8de;--line-soft:#ececf0;--text:#1c1c1e;--muted:#696971;--blonde:#ffc629;--blonde-ink:#1c1c1e;--blonde-wash:rgba(255,198,41,.2);--up:#1c9a4a;--down:#d63a3a;--warn:#8a5f00;--row-hover:rgba(0,0,0,.035);--focus:#b07d00;
 --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI","Helvetica Neue",sans-serif;--mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono",Consolas,monospace}
-@media(prefers-color-scheme:dark){:root{--bg:#1c1c1f;--chrome:#27272b;--field:#1c1c1f;--card:#222226;--line:#3b3b42;--line-soft:#2c2c31;--text:#f2f2f4;--muted:#a0a0a9;--blonde-wash:rgba(255,198,41,.16);--up:#3fd272;--down:#ff6161;--warn:#ffc629;--row-hover:rgba(255,255,255,.045);--focus:#ffc629}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1c1c1f;--chrome:#27272b;--field:#1c1c1f;--card:#222226;--line:#3b3b42;--line-soft:#2c2c31;--text:#f2f2f4;--muted:#a0a0a9;--blonde-wash:rgba(255,198,41,.16);--up:#3fd272;--down:#ff6161;--warn:#ffc629;--row-hover:rgba(255,255,255,.045);--focus:#ffc629}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:13px/1.4 var(--font);-webkit-font-smoothing:antialiased;overflow:hidden}
