@@ -231,7 +231,7 @@ its maker right away. Set this up once:
    account also gets access to the shell of the hosts. The account can change the HA settings of all VMs.
    The second right is read-only and shows the load of the hosts.
 2. **Limits > Fixed values for new VMs.** Choose the ISO storage, the disk storage and the network, and
-   enter the allowed VLANs. From then on they also apply to users on the Hardware tab. What a VM already
+   enter the allowed VLANs, each with a name that users see behind the number. From then on they also apply to users on the Hardware tab. What a VM already
    has may stay. Administrators stay free there.
 3. **Limits > Limits for users.** By default a user can create 3 VMs per calendar month.
 4. **Users > the person > May create VMs.** *Reset counter* gives the person a fresh month.

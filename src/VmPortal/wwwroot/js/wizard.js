@@ -1,11 +1,11 @@
-import { h, api, toast, follow } from './lib.js';
+import { h, api, toast, follow, vlanText } from './lib.js';
 import { _, locale } from './i18n.js';
 
 const KINDS = [['linux', 'Linux'], ['windows', 'Microsoft Windows'], ['other', _('Anders')]];
 const VERSIONS = { linux: [['l26', '7.x - 2.6 Kernel']], windows: [['win11', '11/2022/2025'], ['win10', '10/2016/2019']], other: [['other', _('Anders')]] };
 // The same defaults as Proxmox itself uses for each operating system.
-const system = os => ({ display: '', scsiController: 'virtio-scsi-single', ...(os === 'win11' ? { machine: 'q35', bios: 'ovmf', efi: true, tpm: true } : { machine: 'pc', bios: 'seabios', efi: false, tpm: false }) });
-const newDisk = () => ({ sizeGb: null, cache: 'none', discard: true, ioThread: true, backup: true });
+const system = os => ({ display: '', ...(os === 'win11' ? { machine: 'q35', bios: 'ovmf', efi: true, tpm: true } : { machine: 'pc', bios: 'seabios', efi: false, tpm: false }) });
+const newDisk = () => ({ sizeGb: null, cache: 'writeback', discard: true, ioThread: true, backup: true });
 const NAME = /^(?=.{1,63}$)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
 
 /** Creates a VM step by step. Next works only when everything in the step is valid; the server checks it all again. */
@@ -42,14 +42,14 @@ export async function createVm(done) {
       windows() && h('p', { className: 'all' }, _('Ziet Windows tijdens de installatie geen schijf? Kies dan "Load driver" en laad de driver "vioscsi" van het tweede cd-station.'))] },
     { title: _('Systeem'), ok: () => true, draw: () => [
       pick(_('Beeldscherm'), 'display', [['', _('Standaard')], ['std', _('Standaard VGA')], ['virtio', 'VirtIO-GPU'], ['virtio-gl', _('VirtIO-GPU met 3D')], 'qxl', 'vmware', 'cirrus', ['serial0', _('Seriële terminal')]]),
-      pick(_('SCSI-controller'), 'scsiController', [['virtio-scsi-single', 'VirtIO SCSI single'], ['virtio-scsi-pci', 'VirtIO SCSI'], ['lsi', 'LSI 53C895A'], ['megasas', 'MegaRAID SAS'], ['pvscsi', 'VMware PVSCSI']]),
+      fixed(_('SCSI-controller'), 'VirtIO SCSI single'),
       pick(_('Machinetype'), 'machine', [['pc', 'i440fx'], ['q35', 'q35']]),
       pick('BIOS', 'bios', [['seabios', 'SeaBIOS'], ['ovmf', 'OVMF (UEFI)']], { after: () => { v.efi = v.bios === 'ovmf'; draw(); } }),
       v.bios === 'ovmf' ? box(_('EFI-schijf toevoegen'), 'efi', v, _('Met Secure Boot-sleutels, op {0}', c.diskStorage)) : h('span'), box(_('TPM 2.0 toevoegen'), 'tpm', v, _('Op {0}', c.diskStorage)),
       fixedBox('QEMU agent'), v.osType === 'win11' && (!v.tpm || !v.efi) && h('p', { className: 'all' }, _('Windows 11 heeft UEFI, een EFI-schijf en TPM 2.0 nodig.'))] },
     { title: _('Schijven'), ok: () => v.disks.every(d => whole(d.sizeGb, 1, 131072)) && (!lim.maxDiskGb || total() <= lim.maxDiskGb), draw: () => [
       h('div', { className: 'all' }, v.disks.map((d, i) => h('div', { className: 'disk' }, h('div', { className: 'top' }, h('strong', {}, 'scsi' + i), v.disks.length > 1 && h('button', { type: 'button', className: 'btn mini', onclick: () => { v.disks.splice(i, 1); draw(); } }, _('Verwijderen'))),
-        h('div', { className: 'grid' }, number(_('Grootte (GB)') + ' *', 'sizeGb', 1, 131072, { o: d, hint: i === 0 && v.osType === 'win11' ? _('Windows 11 vraagt minimaal 64 GB') : undefined }), pick('Cache', 'cache', [['none', _('Geen (standaard)')], 'writeback', 'writethrough', 'directsync', 'unsafe'], { o: d }),
+        h('div', { className: 'grid' }, number(_('Grootte (GB)') + ' *', 'sizeGb', 1, 131072, { o: d, hint: i === 0 && v.osType === 'win11' ? _('Windows 11 vraagt minimaal 64 GB') : undefined }), pick('Cache', 'cache', [['writeback', _('Writeback (standaard)')], ['none', _('Geen')]], { o: d }),
           box('Discard', 'discard', d), box('IO thread', 'ioThread', d), box(_('Meenemen in back-up van het platform'), 'backup', d), fixedBox('SSD emulation')))),
         h('div', { className: 'bar' }, v.disks.length < 31 && h('button', { type: 'button', className: 'btn', onclick: () => { v.disks.push(newDisk()); draw(); } }, _('Schijf toevoegen'))),
         h('p', {}, _('Alle schijven: SCSI, op {0}.', c.diskStorage), ' ', lim.maxDiskGb && _('Samen maximaal {0} GB.', text(lim.maxDiskGb))))] },
@@ -58,11 +58,11 @@ export async function createVm(done) {
       h('p', { className: 'all', id: 'wiz-total' })] },
     { title: _('Geheugen'), ok: () => v.gb >= 0.25 && v.gb * 4 % 1 === 0 && v.gb <= 4096 && (!lim.maxMemoryMb || v.gb * 1024 <= lim.maxMemoryMb), draw: () => [number(_('Geheugen (GB)') + ' *', 'gb', 0.25, 4096, { step: 0.25, hint: max(lim.maxMemoryMb && lim.maxMemoryMb / 1024, 'GB') })] },
     { title: _('Netwerk'), ok: () => c.vlans.includes(Number(v.vlan)), draw: () => [
-      pick('VLAN *', 'vlan', c.vlans.map(String), { empty: _('Kies…') }), fixed(_('Netwerk'), c.bridge), fixed(_('Type kaart'), 'VirtIO'), fixed('MTU', _('Zelfde als het netwerk')), fixed(_('MAC-adres'), _('Wordt automatisch gekozen')), fixedBox(_('Firewall van het platform gebruiken'))] },
+      pick('VLAN *', 'vlan', c.vlans.map(x => [x, vlanText(x, c.vlanNames)]), { empty: _('Kies…') }), fixed(_('Netwerk'), c.bridge), fixed(_('Type kaart'), 'VirtIO'), fixed('MTU', _('Zelfde als het netwerk')), fixed(_('MAC-adres'), _('Wordt automatisch gekozen')), fixedBox(_('Firewall van het platform gebruiken'))] },
     { title: _('Controleren'), ok: () => true, draw: () => {
       const file = i => i.split('/').pop(), rows = [[_('Naam'), v.name], [_('Besturingssysteem'), `${KINDS.find(k => k[0] === v.kind)[1]}, ${VERSIONS[v.kind].find(x => x[0] === v.osType)[1]}`], [_('Installatie-ISO'), file(v.iso)], windows() && [_('ISO met VirtIO-drivers'), file(v.virtioIso)],
         [_('Systeem'), [v.machine === 'pc' ? 'i440fx' : 'q35', v.bios === 'ovmf' ? 'UEFI' : 'BIOS', v.efi && _('EFI-schijf'), v.tpm && 'TPM 2.0'].filter(Boolean).join(', ')], [_('Schijven'), v.disks.map(d => text(d.sizeGb) + ' GB').join(' + ') + ', ' + c.diskStorage],
-        ['CPU', `${v.sockets * v.cores} cores (${v.sockets} × ${v.cores}), ${v.cpuType}`], [_('Geheugen'), text(v.gb) + ' GB'], [_('Netwerk'), `${c.bridge}, VLAN ${v.vlan}`], ['High Availability', _('Ja')]];
+        ['CPU', `${v.sockets * v.cores} cores (${v.sockets} × ${v.cores}), ${v.cpuType}`], [_('Geheugen'), text(v.gb) + ' GB'], [_('Netwerk'), `${c.bridge}, VLAN ${vlanText(v.vlan, c.vlanNames)}`], ['High Availability', _('Ja')]];
       return [h('table', { className: 'all' }, h('tbody', {}, rows.filter(Boolean).map(([a, b]) => h('tr', {}, h('td', {}, h('strong', {}, a)), h('td', { className: 'wrap' }, b))))), box(_('Starten na het aanmaken'), 'start')];
     } },
   ];

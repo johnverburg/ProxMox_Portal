@@ -1,9 +1,10 @@
-import { h, api, toast, gb, form, follow } from './lib.js';
+import { h, api, toast, gb, form, follow, vlanText } from './lib.js';
 import { _, locale } from './i18n.js';
 
 const parse = v => { const [first, ...rest] = (v ?? '').split(','); return { first, o: Object.fromEntries((first.includes('=') ? [first, ...rest] : rest).map(p => { const i = p.indexOf('='); return [p.slice(0, i), p.slice(i + 1)]; })) }; };
 const BUS = [['scsi', _('SCSI (aanbevolen)')], ['virtio', 'VirtIO'], ['sata', 'SATA'], ['ide', 'IDE']];
 const MODELS = [['virtio', _('VirtIO (aanbevolen)')], ['e1000e', 'Intel E1000E'], ['e1000', 'Intel E1000'], ['vmxnet3', 'VMware vmxnet3'], ['rtl8139', 'Realtek RTL8139']];
+const CACHE = [['writeback', _('Writeback (standaard)')], ['none', _('Geen')]];
 const isDrive = k => /^(scsi|sata|virtio|ide)\d+$/.test(k), num = k => k.replace(/\d+$/, m => m.padStart(3, '0'));
 
 export async function hardware(body, id, ok, changed) {
@@ -50,16 +51,16 @@ export async function hardware(body, id, ok, changed) {
         const { first, o } = parse(raw(k));
         return row(k, `${_('{0} op {1}', o.size ?? '?', first.split(':')[0])}${o.backup === '0' ? _(', niet in back-up') : ''}`, [k],
           btn(_('Vergroten'), () => act({ title: _('Schijf {0} vergroten', k), intro: _('Nu {0}. Verkleinen kan niet. Vergroot daarna ook de partitie in het besturingssysteem.', o.size), ok: _('Vergroten'), fields: [{ name: 'addGb', label: _('Erbij (GB)'), type: 'number', min: 1, value: 10, required: true }], submit: v => api('PUT', `${url}/disks/${k}`, v) })),
-          btn(_('Opties'), () => act({ title: _('Schijf {0}', k), fields: [{ name: 'cache', label: 'Cache', type: 'select', value: o.cache ?? 'none', options: [['none', _('Geen (standaard)')], 'writeback', 'writethrough', 'directsync', 'unsafe'] }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: o.discard === 'on' }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: o.ssd === '1' }, { name: 'backup', label: _('Meenemen in back-up van het platform'), type: 'checkbox', value: o.backup !== '0' }], submit: v => api('PUT', `${url}/disks/${k}`, { addGb: 0, ...v }) })),
+          btn(_('Opties'), () => act({ title: _('Schijf {0}', k), fields: [{ name: 'cache', label: 'Cache', type: 'select', value: o.cache ?? 'none', options: add1(CACHE, o.cache) }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: o.discard === 'on' }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: o.ssd === '1' }, { name: 'backup', label: _('Meenemen in back-up van het platform'), type: 'checkbox', value: o.backup !== '0' }], submit: v => api('PUT', `${url}/disks/${k}`, { addGb: 0, ...v }) })),
           del(k, _('Schijf {0}', k), _('De schijf wordt losgekoppeld. De gegevens blijven staan onder "losgekoppeld", totdat je ze daar wist.')));
       }), ...unused.map(k => row(_('Losgekoppeld'), raw(k), [k],
         btn(_('Koppelen'), () => act({ title: _('Schijf koppelen'), ok: _('Koppelen'), fields: [{ name: 'bus', label: _('Aansluiting'), type: 'select', options: BUS, value: 'scsi' }], submit: v => api('POST', url + '/disks/attach', { unused: k, ...v }) })),
         btn(_('Wissen'), () => act({ title: _('Schijf definitief wissen'), intro: _('Alle gegevens op {0} worden gewist. Dit kan niet ongedaan worden gemaakt.', raw(k)), ok: _('Definitief wissen'), danger: true, submit: v => api('DELETE', `${url}/${k}?digest=${v.digest}`) }), 'danger')))],
-        h('button', { className: 'btn', onclick: () => pick(c => act({ title: _('Schijf toevoegen'), ok: _('Toevoegen'), fields: [{ name: 'sizeGb', label: _('Grootte (GB)'), type: 'number', min: 1, value: 32, required: true }, { name: 'storage', label: _('Opslag'), type: 'select', options: storages(c) }, { name: 'bus', label: _('Aansluiting'), type: 'select', options: BUS, value: 'scsi' }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: true }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: false }], submit: v => api('POST', url + '/disks', v) })) }, _('Schijf toevoegen'))),
+        h('button', { className: 'btn', onclick: () => pick(c => act({ title: _('Schijf toevoegen'), ok: _('Toevoegen'), fields: [{ name: 'sizeGb', label: _('Grootte (GB)'), type: 'number', min: 1, value: 32, required: true }, { name: 'storage', label: _('Opslag'), type: 'select', options: storages(c) }, { name: 'bus', label: _('Aansluiting'), type: 'select', options: BUS, value: 'scsi' }, { name: 'cache', label: 'Cache', type: 'select', options: CACHE, value: 'writeback' }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: true }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: false }], submit: v => api('POST', url + '/disks', v) })) }, _('Schijf toevoegen'))),
 
       card(_('Netwerk'), nets.map(k => {
         const { o } = parse(raw(k)), model = MODELS.map(m => m[0]).find(m => m in o || raw(k).split(',')[0] === m) ?? 'virtio';
-        return row(k, `${o.bridge ?? _('geen netwerk')}${o.tag ? ', VLAN ' + o.tag : ''}, ${o[model] ?? ''}${o.link_down === '1' ? _(' – kabel los') : ''}`, [k],
+        return row(k, `${o.bridge ?? _('geen netwerk')}${o.tag ? ', VLAN ' + vlanText(o.tag, hw.vlanNames) : ''}, ${o[model] ?? ''}${o.link_down === '1' ? _(' – kabel los') : ''}`, [k],
           btn(_('Wijzigen'), () => pick(c => act({ title: _('Netwerkkaart {0}', k), fields: netFields(c, { model, bridge: o.bridge, vlan: o.tag, firewall: o.firewall === '1', disconnected: o.link_down === '1' }), submit: v => api('PUT', `${url}/nets/${k}`, v) }))), del(k, _('Netwerkkaart {0}', k), _('De VM verliest deze netwerkverbinding.')));
       }), h('button', { className: 'btn', onclick: () => pick(c => act({ title: _('Netwerkkaart toevoegen'), ok: _('Toevoegen'), fields: netFields(c, { firewall: true }), submit: v => api('POST', url + '/nets', v) })) }, _('Netwerkkaart toevoegen'))),
 
@@ -72,14 +73,14 @@ export async function hardware(body, id, ok, changed) {
       card(_('Opties'), [
         row(_('Naam'), val('name') ?? '–', ['name']), row(_('Opstartvolgorde'), (val('boot') ?? '').replace('order=', '').split(';').join(', ') || _('Standaard'), ['boot'], btn(_('Wijzigen'), () => act({
           title: _('Opstartvolgorde'), intro: _('Zet de onderdelen in volgorde, gescheiden door een komma. Laat weg wat niet mag opstarten.'), fields: [{ name: 'order', label: _('Volgorde'), value: (val('boot') ?? '').replace('order=', '').split(';').join(', '), hint: _('Beschikbaar: {0}', [...drives, ...nets].join(', ')) }], submit: v => api('PUT', url + '/options', { bootOrder: v.order.split(/[,;\s]+/).filter(Boolean), digest: v.digest }) }))),
-        row(_('Beeldscherm'), val('vga') ?? _('Standaard'), ['vga']), row(_('Firmware en machine'), `${val('bios') === 'ovmf' ? 'UEFI' : 'BIOS'}, ${val('machine') ?? _('standaard')}`, ['bios', 'machine']),
+        row(_('Beeldscherm'), val('vga') ?? _('Standaard'), ['vga']), row(_('Firmware en machine'), `${val('bios') === 'ovmf' ? 'UEFI' : 'BIOS'}, ${val('machine') ?? _('standaard')}`, ['bios', 'machine']), row(_('SCSI-controller'), val('scsihw') === 'virtio-scsi-single' ? 'VirtIO SCSI single' : val('scsihw') ?? _('standaard'), ['scsihw']),
         row(_('Start mee met het platform'), val('onboot') === '1' ? _('Ja') : _('Nee'), ['onboot']), row('Guest agent', /^(1|enabled=1)/.test(val('agent') ?? '') ? _('Aan') : _('Uit'), ['agent'])],
         h('button', { className: 'btn', onclick: options }, _('Opties wijzigen'))));
   }
   // Users see only what an administrator allows, plus what the card already has.
-  const add1 = (list, v) => v === undefined || list.includes(v) ? list : [v, ...list];
+  const add1 = (list, v) => v === undefined || list.some(x => (Array.isArray(x) ? x[0] : x) === v) ? list : [v, ...list];
   const netFields = (c, v) => [{ name: 'bridge', label: _('Netwerk'), type: 'select', options: add1(c.bridges, v.bridge), value: v.bridge },
-    c.vlans ? { name: 'vlan', label: 'VLAN', type: 'select', number: true, options: [...('bridge' in v && !v.vlan ? [['', _('Geen VLAN')]] : []), ...add1(c.vlans.map(String), v.vlan)], value: v.vlan } : { name: 'vlan', label: 'VLAN', type: 'number', min: 1, max: 4094, value: v.vlan, hint: _('Leeg = geen VLAN') },
+    c.vlans ? { name: 'vlan', label: 'VLAN', type: 'select', number: true, options: [...('bridge' in v && !v.vlan ? [['', _('Geen VLAN')]] : []), ...add1(c.vlans.map(String), v.vlan).map(x => [x, vlanText(x, hw.vlanNames)])], value: v.vlan } : { name: 'vlan', label: 'VLAN', type: 'number', min: 1, max: 4094, value: v.vlan, hint: [_('Leeg = geen VLAN'), ...Object.keys(hw.vlanNames).map(x => vlanText(x, hw.vlanNames))].join(' · ') },
     { name: 'model', label: _('Type kaart'), type: 'select', options: MODELS.filter(m => !c.models || c.models.includes(m[0]) || m[0] === v.model), value: v.model }, { name: 'firewall', label: _('Firewall van het platform gebruiken'), type: 'checkbox', value: v.firewall }, { name: 'disconnected', label: _('Kabel los (niet verbonden)'), type: 'checkbox', value: v.disconnected }];
 
   async function add(c) {
@@ -91,7 +92,7 @@ export async function hardware(body, id, ok, changed) {
     act({ title: _('Apparaat toevoegen'), ok: _('Toevoegen'), fields, submit: v => api('POST', url + '/devices', { type, ...v }) });
   }
   function options() {
-    const vga = parse(val('vga')), now = { name: val('name') ?? '', description: val('description') ?? '', onBoot: val('onboot') === '1', agent: /^(1|enabled=1)/.test(val('agent') ?? ''), display: vga.o.type ?? (vga.first || 'std'), osType: val('ostype') ?? 'other', bios: val('bios') ?? 'seabios', machine: val('machine')?.includes('q35') ? 'q35' : 'pc', scsiController: val('scsihw') ?? 'lsi' };
+    const vga = parse(val('vga')), now = { name: val('name') ?? '', description: val('description') ?? '', onBoot: val('onboot') === '1', agent: /^(1|enabled=1)/.test(val('agent') ?? ''), display: vga.o.type ?? (vga.first || 'std'), osType: val('ostype') ?? 'other', bios: val('bios') ?? 'seabios', machine: val('machine')?.includes('q35') ? 'q35' : 'pc' };
     const keep = (v, list) => list.some(o => (Array.isArray(o) ? o[0] : o) === v) ? list : [v, ...list];
     act({
       title: _('Opties wijzigen'), fields: [{ name: 'name', label: _('Naam'), value: now.name, required: true }, { name: 'description', label: _('Notitie'), type: 'textarea', value: now.description },
@@ -99,8 +100,7 @@ export async function hardware(body, id, ok, changed) {
         { name: 'display', label: _('Beeldscherm'), type: 'select', value: now.display, options: keep(now.display, [['std', _('Standaard VGA')], ['virtio', 'VirtIO-GPU'], ['virtio-gl', _('VirtIO-GPU met 3D')], 'qxl', 'vmware', 'cirrus', ['serial0', _('Seriële terminal')]]) },
         { name: 'osType', label: _('Besturingssysteem'), type: 'select', value: now.osType, options: keep(now.osType, [['l26', 'Linux'], ['win11', _('Windows 11 / Server 2022 en 2025')], ['win10', _('Windows 10 / Server 2016 en 2019')], ['win8', 'Windows 8 / Server 2012'], ['other', _('Anders')]]) },
         { name: 'bios', label: 'Firmware', type: 'select', value: now.bios, options: [['seabios', 'BIOS'], ['ovmf', 'UEFI']], hint: _('Een bestaande installatie start meestal niet meer op als je dit wijzigt.') },
-        { name: 'machine', label: _('Machinetype'), type: 'select', value: now.machine, options: [['q35', 'q35 (modern)'], ['pc', 'i440fx']] },
-        { name: 'scsiController', label: _('SCSI-controller'), type: 'select', value: now.scsiController, options: keep(now.scsiController, ['virtio-scsi-single', 'virtio-scsi-pci', 'lsi', 'megasas', 'pvscsi']) }],
+        { name: 'machine', label: _('Machinetype'), type: 'select', value: now.machine, options: [['q35', 'q35 (modern)'], ['pc', 'i440fx']] }],
       submit: ({ digest, ...v }) => { const c = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== now[k])); if (!Object.keys(c).length) throw new Error(_('Er is niets gewijzigd.')); return api('PUT', url + '/options', { ...c, digest }); }
     });
   }

@@ -24,7 +24,8 @@ public sealed class StoredUser
 public sealed record Limits(int? MaxCores = null, int? MaxMemoryMb = null, int? MaxDiskGb = null, int? MaxNewPerMonth = 3);
 
 /// <summary>Fixed values for new VMs. They also bind users on the Hardware tab. Nothing is fixed until an administrator has saved this once.</summary>
-public sealed record VmPolicy(string? IsoStorage = null, string? DiskStorage = null, string? Bridge = null, int[]? Vlans = null)
+public sealed record VmPolicy(string? IsoStorage = null, string? DiskStorage = null, string? Bridge = null, int[]? Vlans = null,
+    Dictionary<int, string>? VlanNames = null)
 {
     public bool Ready => IsoStorage is not null && DiskStorage is not null && Bridge is not null && Vlans is { Length: > 0 };
 }

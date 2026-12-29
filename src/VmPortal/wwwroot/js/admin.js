@@ -87,6 +87,14 @@ export async function limits(main, ok) {
   const pick = (name, label, list, value) => h('label', {}, label, h('select', { name, required: true }, h('option', { value: '', selected: !value }, _('Kies…')), [...new Set([...list, ...(value ? [value] : [])])].map(o => h('option', { value: o, selected: o === value }, o))));
   const right = (good, yes, no, command) => h('div', { className: 'right' }, h('strong', { className: good ? 'yes' : 'no' }, good ? '✓ ' + yes : '✗ ' + no), !good && h('pre', { tabIndex: 0 }, command));
 
+  const vlanRow = (id = '', name = '') => {
+    const row = h('div', { className: 'vlan' }, h('input', { type: 'number', min: 1, max: 4094, step: 1, value: id, placeholder: 'ID', 'aria-label': 'VLAN ID' }), h('input', { value: name, maxLength: 40, autocomplete: 'off', placeholder: _('Naam, bijvoorbeeld Servers'), 'aria-label': _('Naam van het VLAN') }),
+      h('button', { type: 'button', className: 'btn mini', 'aria-label': _('VLAN verwijderen'), title: _('VLAN verwijderen'), onclick: () => { row.remove(); if (!vlanRows.children.length) vlanRows.append(vlanRow()); } }, '✕'));
+    return row;
+  };
+  const vlanRows = h('div'), known = p.policy?.vlans ?? [];
+  vlanRows.append(...(known.length ? known.map(id => vlanRow(id, p.policy.vlanNames?.[id])) : [vlanRow()]));
+
   main.replaceChildren(h('div', { className: 'head' }, h('div', {}, h('h1', {}, _('Limieten')), h('div', { className: 'muted' }, _("Regels voor gebruikers en voor nieuwe VM's. Bestaande VM's blijven zoals ze zijn.")))),
     h('div', { className: 'cards' },
       card(_('Limieten voor gebruikers'), _('Leeg = onbeperkt. Beheerders hebben geen limiet.'), async d => {
@@ -94,12 +102,12 @@ export async function limits(main, ok) {
         toast(_('Limieten opgeslagen'), 'ok');
       }, f('cores', _('CPU-cores per VM'), l.maxCores), f('mem', _('Geheugen per VM (GB)'), l.maxMemoryMb && l.maxMemoryMb / 1024, 0.5), f('disk', _('Totale schijfruimte per VM (GB)'), l.maxDiskGb), f('month', _("Nieuwe VM's per gebruiker per maand"), l.maxNewPerMonth)),
       p.error ? h('div', { className: 'msg bad' }, p.error) : card(_("Vaste waarden voor nieuwe VM's"), _('Deze waarden kan niemand wijzigen in de wizard. Voor gebruikers gelden ze ook op het tabblad Hardware.'), async d => {
-        const vlans = d.vlans.value.split(/[\s,;]+/).filter(Boolean).map(Number);
-        if (vlans.some(v => !Number.isInteger(v))) throw new Error(_('Vul minimaal één VLAN in, tussen 1 en 4094.'));
-        const r = await api('PUT', '/admin/policy', { isoStorage: d.iso.value, diskStorage: d.disk.value, bridge: d.bridge.value, vlans });
-        d.vlans.value = r.vlans.join(', '); toast(_('Vaste waarden opgeslagen'), 'ok');
+        const rows = [...vlanRows.children].map(r => [...r.querySelectorAll('input')].map(i => i.value.trim())).filter(([id, name]) => id || name), vlans = rows.map(([id]) => Number(id));
+        if (new Set(vlans).size !== vlans.length) throw new Error(_('Een VLAN staat er dubbel in.'));
+        await api('PUT', '/admin/policy', { isoStorage: d.iso.value, diskStorage: d.disk.value, bridge: d.bridge.value, vlans, vlanNames: Object.fromEntries(rows.filter(([id]) => id)) });
+        toast(_('Vaste waarden opgeslagen'), 'ok');
       }, pick('iso', _('Opslag met ISO-bestanden'), p.isoStorages, p.policy.isoStorage), pick('disk', _('Opslag voor schijven'), p.storages, p.policy.diskStorage), pick('bridge', _('Netwerk'), p.bridges, p.policy.bridge),
-        h('label', {}, _("Toegestane VLAN's"), h('input', { name: 'vlans', required: true, autocomplete: 'off', value: (p.policy.vlans ?? []).join(', ') }), h('small', {}, _('Nummers met een komma ertussen, bijvoorbeeld 10, 20')))),
+        h('fieldset', {}, h('legend', {}, _("Toegestane VLAN's")), vlanRows, h('button', { type: 'button', className: 'btn mini', onclick: () => { vlanRows.append(vlanRow()); vlanRows.lastChild.querySelector('input').focus(); } }, _('VLAN toevoegen')))),
       !p.error && h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, _('Rechten van de portal in Proxmox'))), h('div', { className: 'note plain' },
         right(p.ha, _("VM's toevoegen aan High Availability"), _("VM's toevoegen aan High Availability: recht ontbreekt. VM's aanmaken werkt nog niet."), 'pveum role add VmPortalHA --privs "Sys.Console"\npveum acl modify / --users svc-portal@pve \\\n  --roles VmPortalHA --propagate 0'),
         right(p.load, _('De belasting van de hosts zien'), _('De belasting van de hosts zien: recht ontbreekt. De portal telt nu alleen het uitgedeelde geheugen.'), 'pveum role add VmPortalNodes --privs "Sys.Audit"\npveum acl modify /nodes --users svc-portal@pve \\\n  --roles VmPortalNodes'),

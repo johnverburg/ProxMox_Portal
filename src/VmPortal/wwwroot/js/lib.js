@@ -43,6 +43,8 @@ export function uptime(s) {
   const d = Math.floor(s / 86400), u = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
   return d ? _('{0} d {1} u', d, u) : u ? _('{0} u {1} min', u, m) : `${m} min`;
 }
+/** A VLAN number with the name an administrator gave it. */
+export const vlanText = (id, names) => names?.[id] ? `${id} – ${names[id]}` : String(id);
 export const when = v => new Date(v).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
 export const STATUS = { running: _('Aan'), stopped: _('Uit'), paused: _('Gepauzeerd'), unknown: _('Onbekend') };
 export const status = s => h('span', { className: 'st ' + s }, STATUS[s] ?? s);

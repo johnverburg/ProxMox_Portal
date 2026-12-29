@@ -144,7 +144,7 @@ Gebruikers kunnen zelf VM's aanmaken met een wizard van acht stappen, als een be
    ```
 
    Het eerste recht is nodig om VM's aan High Availability toe te voegen. **Laat `--propagate 0` staan:** anders krijgt het account ook toegang tot de shell van de hosts. Het account kan de HA-instellingen van alle VM's wijzigen. Het tweede recht is alleen lezen en toont de belasting van de hosts.
-2. **Limieten > Vaste waarden voor nieuwe VM's.** Kies de ISO-opslag, de schijfopslag en het netwerk, en vul de toegestane VLAN's in. Daarna gelden ze voor gebruikers ook op het tabblad Hardware. Wat een VM al heeft, mag blijven. Beheerders blijven daar vrij.
+2. **Limieten > Vaste waarden voor nieuwe VM's.** Kies de ISO-opslag, de schijfopslag en het netwerk, en vul de toegestane VLAN's in, elk met een naam die gebruikers achter het nummer zien. Daarna gelden ze voor gebruikers ook op het tabblad Hardware. Wat een VM al heeft, mag blijven. Beheerders blijven daar vrij.
 3. **Limieten > Limieten voor gebruikers.** Standaard mag een gebruiker 3 VM's per kalendermaand aanmaken.
 4. **Gebruikers > de persoon > Mag VM's aanmaken.** Met *Teller resetten* begint de maand voor die persoon opnieuw.
 

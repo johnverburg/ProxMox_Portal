@@ -158,9 +158,11 @@ public static partial class Endpoints
             if (r.IsoStorage is null || !have.IsoStorages.Contains(r.IsoStorage) || have.Storages.All(x => x.Id != r.DiskStorage)) throw PortalException.Bad("Deze opslag is niet beschikbaar.");
             if (r.Bridge is null || !have.Bridges.Contains(r.Bridge)) throw PortalException.Bad("Dit netwerk is niet beschikbaar.");
             if (vlans.Length == 0 || vlans.Any(v => v is < 1 or > 4094)) throw PortalException.Bad("Vul minimaal één VLAN in, tussen 1 en 4094.");
-            var next = r with { Vlans = vlans };
+            var names = (r.VlanNames ?? []).Where(n => vlans.Contains(n.Key) && !string.IsNullOrWhiteSpace(n.Value)).ToDictionary(n => n.Key, n => n.Value.Trim());
+            if (names.Values.Any(n => n.Length > 40 || n.Any(char.IsControl))) throw PortalException.Bad("De naam van een VLAN mag maximaal 40 tekens lang zijn.");
+            var next = r with { Vlans = vlans, VlanNames = names };
             s.Update(st => st.Policy = next);
-            audit.Write(Me(c), "Vaste waarden wijzigen", null, $"{next.IsoStorage}, {next.DiskStorage}, {next.Bridge}, VLAN {string.Join(", ", vlans)}", "opgeslagen");
+            audit.Write(Me(c), "Vaste waarden wijzigen", null, $"{next.IsoStorage}, {next.DiskStorage}, {next.Bridge}, VLAN {string.Join(", ", vlans.Select(v => names.TryGetValue(v, out var n) ? $"{v} ({n})" : $"{v}"))}", "opgeslagen");
             return next;
         });
         a.MapGet("/audit", (AuditLog log, string? search, string[]? also) => log.Read(300, search, also ?? []));

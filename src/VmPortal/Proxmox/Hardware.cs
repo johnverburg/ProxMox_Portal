@@ -6,7 +6,7 @@ using VmPortal.Core;
 namespace VmPortal.Proxmox;
 
 public sealed record ConfigItem(string Key, string? Value, string? Pending, bool Delete);
-public sealed record HardwareView(string Digest, List<ConfigItem> Items);
+public sealed record HardwareView(string Digest, List<ConfigItem> Items, Dictionary<int, string> VlanNames);
 public sealed record StorageChoice(string Id, long Free, long Total);
 public sealed record NamedChoice(string Id, string? Text);
 public sealed record HardwareChoices(List<StorageChoice> Storages, List<NamedChoice> Isos, List<string> Bridges, List<NamedChoice> Pci, List<NamedChoice> Usb)
@@ -19,18 +19,18 @@ public sealed record HardwareChoices(List<StorageChoice> Storages, List<NamedCho
 
 public sealed record CpuRequest(int Sockets, int Cores, string? Type, string? Digest);
 public sealed record MemoryRequest(int MemoryMb, int? MinimumMb, string? Digest);
-public sealed record AddDiskRequest(string Bus, string Storage, int SizeGb, bool Discard, bool Ssd, string? Digest);
+public sealed record AddDiskRequest(string Bus, string Storage, int SizeGb, bool Discard, bool Ssd, string? Cache, string? Digest);
 public sealed record EditDiskRequest(int AddGb, bool? Discard, bool? Ssd, bool? Backup, string? Cache, string? Digest);
 public sealed record AttachDiskRequest(string Unused, string Bus, string? Digest);
 public sealed record NetRequest(string Model, string Bridge, int? Vlan, bool Firewall, bool Disconnected, string? Digest);
 public sealed record CdRequest(string? Iso, string? Digest);
 public sealed record DeviceRequest(string Type, string? Id, string? Storage, string? Digest);
 public sealed record OptionsRequest(string? Name, string? Description, bool? OnBoot, bool? Agent, string? Display, string? OsType,
-    string? Bios, string? Machine, string? ScsiController, string[]? BootOrder, string? Digest);
+    string? Bios, string? Machine, string[]? BootOrder, string? Digest);
 public sealed record NewDisk(int SizeGb, bool Discard, bool IoThread, bool Backup, string? Cache);
 public sealed record CreateRequest(string Name, string OsType, string Iso, string? VirtioIso, string? Display, string Machine, string Bios, bool Efi, bool Tpm,
-    string ScsiController, NewDisk[] Disks, int Sockets, int Cores, string CpuType, int MemoryMb, int Vlan, bool Start);
-public sealed record CreateChoices(string IsoStorage, string DiskStorage, string Bridge, int[] Vlans, List<NamedChoice> Isos, string[] CpuTypes, Limits? Limits, int? Left);
+    NewDisk[] Disks, int Sockets, int Cores, string CpuType, int MemoryMb, int Vlan, bool Start);
+public sealed record CreateChoices(string IsoStorage, string DiskStorage, string Bridge, int[] Vlans, Dictionary<int, string> VlanNames, List<NamedChoice> Isos, string[] CpuTypes, Limits? Limits, int? Left);
 public sealed record CloneRequest(string Name, string? Storage, bool Linked);
 
 /// <summary>
@@ -49,12 +49,14 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         "ostype", "scsihw", "vga", "agent", "onboot", "boot", "tablet", "hotplug", "protection", "audio0"];
     static readonly Dictionary<string, int> BusSize = new() { ["scsi"] = 31, ["virtio"] = 16, ["sata"] = 6, ["ide"] = 4 };
     static readonly string[] CpuTypes = ["host", "x86-64-v2-AES", "x86-64-v3", "x86-64-v4", "kvm64"];
-    static readonly string[] CacheModes = ["none", "writeback", "writethrough", "directsync", "unsafe"];
+    static readonly string[] CacheModes = ["none", "writeback"];
+    const string DefaultCache = "writeback";
+    /// <summary>The only controller for new VMs. Changing it on an installed VM usually stops that VM from booting.</summary>
+    const string ScsiController = "virtio-scsi-single";
     static readonly string[] NetModels = ["virtio", "e1000", "e1000e", "rtl8139", "vmxnet3"];
     static readonly string[] Displays = ["std", "virtio", "virtio-gl", "qxl", "vmware", "cirrus", "serial0"];
     static readonly string[] OsTypes = ["l26", "win11", "win10", "win8", "other"];
     static readonly string[] Machines = ["q35", "pc"];
-    static readonly string[] ScsiTypes = ["virtio-scsi-single", "virtio-scsi-pci", "lsi", "lsi53c810", "megasas", "pvscsi"];
 
     readonly ConcurrentDictionary<int, SemaphoreSlim> _locks = new();
 
@@ -77,7 +79,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
     {
         var config = await pve.GetAsync($"{vm.Path}/config", ct);
         var items = await PendingAsync(vm, ct);
-        return new(config.Str("digest") ?? "", [.. items.Where(i => IsShown(i.Key))]);
+        return new(config.Str("digest") ?? "", [.. items.Where(i => IsShown(i.Key))], store.Policy.VlanNames ?? []);
     }
 
     public async Task<HardwareChoices> ChoicesAsync(string node, CancellationToken ct)
@@ -228,6 +230,8 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
     async Task<string> StorageAsync(PortalUser user, string node, string? id, CancellationToken ct) =>
         (await ChoicesForAsync(user, node, ct)).Storages.Any(s => s.Id == id) ? id! : throw PortalException.Bad("Deze opslag is niet beschikbaar.");
 
+    static string CacheValue(string? cache) => Pick(cache ?? DefaultCache, CacheModes, "cache") == "none" ? "" : ",cache=" + (cache ?? DefaultCache);
+
     public Task<PortalTask> AddDiskAsync(PortalUser user, VmRecord vm, AddDiskRequest r, CancellationToken ct)
     {
         Range(r.SizeGb, 1, 128 * 1024, "Schijfgrootte (GB)");
@@ -238,7 +242,8 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             var value = $"{await StorageAsync(user, vm.Node, r.Storage, ct)}:{r.SizeGb}";
             if (r.Discard) value += ",discard=on";
             if (r.Ssd && r.Bus != "virtio") value += ",ssd=1";
-            if (r.Bus == "virtio" || r.Bus == "scsi" && cur.GetValueOrDefault("scsihw") == "virtio-scsi-single") value += ",iothread=1";
+            if (r.Bus == "virtio" || r.Bus == "scsi" && cur.GetValueOrDefault("scsihw") == ScsiController) value += ",iothread=1";
+            value += CacheValue(r.Cache);
             return new() { [Free(r.Bus, BusSize[r.Bus], items)] = value };
         }, ct);
     }
@@ -265,7 +270,9 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             if (r.Discard is { } discard) Set("discard", discard ? "on" : null);
             if (r.Ssd is { } ssd && !key.StartsWith("virtio", StringComparison.Ordinal)) Set("ssd", ssd ? "1" : null);
             if (r.Backup is { } backup) Set("backup", backup ? null : "0");
-            if (r.Cache is { } cache) Set("cache", Pick(cache, CacheModes, "cache") == "none" ? null : cache);
+            // Another mode, set in Proxmox itself, may stay but cannot be chosen here.
+            var now = parts.FirstOrDefault(p => p.StartsWith("cache=", StringComparison.Ordinal))?[6..];
+            if (r.Cache is { } cache && cache != now) Set("cache", Pick(cache, CacheModes, "cache") == "none" ? null : cache);
             return Form((key, string.Join(',', parts)));
         }, ct);
     }
@@ -276,7 +283,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         return ApplyAsync(user, vm, "Schijf koppelen", r.Unused, r.Digest, (cur, items) =>
             // The volume name comes from this VM's own configuration, never from the browser.
             r.Unused is not null && r.Unused.StartsWith("unused", StringComparison.Ordinal) && cur.TryGetValue(r.Unused, out var volume)
-                ? Form((Free(r.Bus, BusSize[r.Bus], items), volume.Split(',')[0]))
+                ? Form((Free(r.Bus, BusSize[r.Bus], items), volume.Split(',')[0] + CacheValue(null)))
                 : throw PortalException.Bad("Onbekende schijf."), ct);
     }
 
@@ -384,7 +391,6 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             if (r.OsType is not null) form["ostype"] = Pick(r.OsType, OsTypes, "besturingssysteem");
             if (r.Bios is not null) form["bios"] = Pick(r.Bios, ["seabios", "ovmf"], "firmware");
             if (r.Machine is not null) form["machine"] = Pick(r.Machine, Machines, "machinetype");
-            if (r.ScsiController is not null) form["scsihw"] = Pick(r.ScsiController, ScsiTypes, "SCSI-controller");
             if (r.BootOrder is not null)
             {
                 if (r.BootOrder.Any(k => !cur.ContainsKey(k) || !(DriveKey().IsMatch(k) || NetKey().IsMatch(k))) || r.BootOrder.Distinct().Count() != r.BootOrder.Length)
@@ -462,7 +468,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         var p = ReadyPolicy();
         var c = await ChoicesAsync((await PlacementAsync(0, ct))[0], ct);
         var limits = user.IsAdmin ? null : store.Limits;
-        return new(p.IsoStorage!, p.DiskStorage!, p.Bridge!, p.Vlans!, [.. c.Isos.Where(i => i.Id.StartsWith(p.IsoStorage + ":", StringComparison.Ordinal))], CpuTypes,
+        return new(p.IsoStorage!, p.DiskStorage!, p.Bridge!, p.Vlans!, p.VlanNames ?? [], [.. c.Isos.Where(i => i.Id.StartsWith(p.IsoStorage + ":", StringComparison.Ordinal))], CpuTypes,
             limits, limits?.MaxNewPerMonth - store.CreateState(user.Oid).Created);
     }
 
@@ -480,11 +486,11 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         if (windows && string.IsNullOrEmpty(r.VirtioIso)) throw PortalException.Bad("Kies ook een ISO-bestand met de VirtIO-drivers.");
         if (!string.IsNullOrEmpty(r.Display)) Pick(r.Display, Displays, "beeldscherm");
         Pick(r.Machine, Machines, "machinetype"); Pick(r.Bios, ["seabios", "ovmf"], "firmware");
-        Pick(r.ScsiController, ScsiTypes, "SCSI-controller"); Pick(r.CpuType, CpuTypes, "CPU-type");
+        Pick(r.CpuType, CpuTypes, "CPU-type");
         if (r.Efi && r.Bios != "ovmf") throw PortalException.Bad("Een EFI-schijf werkt alleen met UEFI.");
         Range(r.Sockets, 1, 4, "Aantal sockets"); Range(r.Cores, 1, 512, "Aantal cores"); Range(r.MemoryMb, 16, 4 * 1024 * 1024, "Geheugen (MB)");
         if (r.Disks is not { Length: > 0 and <= 31 }) throw PortalException.Bad("Een nieuwe VM heeft minimaal 1 en maximaal 31 schijven.");
-        foreach (var d in r.Disks) { Range(d.SizeGb, 1, 128 * 1024, "Schijfgrootte (GB)"); Pick(d.Cache ?? "none", CacheModes, "cache"); }
+        foreach (var d in r.Disks) { Range(d.SizeGb, 1, 128 * 1024, "Schijfgrootte (GB)"); Pick(d.Cache ?? DefaultCache, CacheModes, "cache"); }
         CheckLimit(user, r.Sockets * r.Cores, l => l.MaxCores, "cores");
         CheckLimit(user, r.MemoryMb, l => l.MaxMemoryMb, "MB geheugen");
         CheckLimit(user, r.Disks.Sum(d => (long)d.SizeGb), l => l.MaxDiskGb, "GB schijfruimte");
@@ -508,7 +514,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             var form = new Dictionary<string, string>
             {
                 ["vmid"] = id.ToString(), ["name"] = r.Name, ["ostype"] = r.OsType, ["sockets"] = r.Sockets.ToString(), ["cores"] = r.Cores.ToString(), ["cpu"] = r.CpuType,
-                ["memory"] = r.MemoryMb.ToString(), ["scsihw"] = r.ScsiController, ["machine"] = r.Machine, ["bios"] = r.Bios, ["agent"] = "enabled=1", ["smbios1"] = "uuid=" + smbios,
+                ["memory"] = r.MemoryMb.ToString(), ["scsihw"] = ScsiController, ["machine"] = r.Machine, ["bios"] = r.Bios, ["agent"] = "enabled=1", ["smbios1"] = "uuid=" + smbios,
                 ["net0"] = await NetValueAsync(node, new("virtio", p.Bridge!, r.Vlan, true, false, null), null, null, ct),
                 ["ide2"] = r.Iso + ",media=cdrom", ["boot"] = "order=scsi0;ide2;net0", ["ha-managed"] = "1",
             };
@@ -517,8 +523,8 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             for (var i = 0; i < r.Disks.Length; i++)
             {
                 var d = r.Disks[i];
-                form["scsi" + i] = $"{p.DiskStorage}:{d.SizeGb},ssd=1" + (d.Discard ? ",discard=on" : "") + (d.IoThread && r.ScsiController == "virtio-scsi-single" ? ",iothread=1" : "")
-                    + (d.Backup ? "" : ",backup=0") + (d.Cache is null or "none" ? "" : ",cache=" + d.Cache);
+                form["scsi" + i] = $"{p.DiskStorage}:{d.SizeGb},ssd=1" + (d.Discard ? ",discard=on" : "") + (d.IoThread ? ",iothread=1" : "")
+                    + (d.Backup ? "" : ",backup=0") + CacheValue(d.Cache);
             }
             if (r.Efi) form["efidisk0"] = p.DiskStorage + ":1,efitype=4m,pre-enrolled-keys=1";
             if (r.Tpm) form["tpmstate0"] = p.DiskStorage + ":1,version=v2.0";
