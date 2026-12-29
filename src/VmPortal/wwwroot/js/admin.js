@@ -63,7 +63,7 @@ export async function users(main, ok) {
     const at = right.querySelector('.vms')?.scrollTop ?? 0;
     const box = h('div', { className: 'vms' }, shown.length ? shown.map(v => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: checked.has(v.vmid), onchange: e => { e.target.checked ? checked.add(v.vmid) : checked.delete(v.vmid); update(); } }), h('span', {}, v.name), h('span', { className: 'muted small' }, v.vmid), status(v.status))) : h('div', { className: 'empty' }, _("Geen VM's gevonden")));
     const typing = document.activeElement === vmSearch;
-    right.replaceChildren(h('div', { className: 'ch' }, h('div', {}, h('h2', {}, sel.name), h('div', { className: 'muted small' }, sel.upn, sel.lastLogin ? _(' – laatst ingelogd {0}', when(sel.lastLogin)) : ' – nog niet ingelogd')), h('span', { className: 'spacer' }), vmSearch,
+    right.replaceChildren(h('div', { className: 'ch' }, h('div', {}, h('h2', {}, sel.name), h('div', { className: 'muted small' }, sel.upn, sel.lastLogin ? _(' – laatst ingelogd {0}', when(sel.lastLogin)) : _(' – nog niet ingelogd'))), h('span', { className: 'spacer' }), vmSearch,
       h('button', { className: 'btn mini', onclick: () => all(true) }, q ? _('Gevonden aanvinken') : _('Alles aanvinken')), h('button', { className: 'btn mini', onclick: () => all(false) }, _('Uitvinken'))), box, h('div', { className: 'foot' }, count, save));
     box.scrollTop = at; update();
     if (typing) vmSearch.focus();
@@ -90,13 +90,20 @@ export async function limits(main, ok) {
 }
 
 export async function audit(main, ok) {
-  const card = h('div', { className: 'tablewrap' }); let wait;
-  const search = h('input', { type: 'search', placeholder: _('Zoek op persoon, VM of actie'), 'aria-label': _('Zoeken'), oninput: () => { clearTimeout(wait); wait = setTimeout(load, 300); } });
+  const card = h('div', { className: 'tablewrap' }); let wait, latest = 0;
+  const search = h('input', { type: 'search', placeholder: _('Zoek op persoon, VM of actie'), 'aria-label': _('Zoeken'), oninput: () => { clearTimeout(wait); wait = setTimeout(refresh, 300); } });
+  const again = h('button', { className: 'btn', type: 'button', onclick: () => { clearTimeout(wait); refresh(); } }, _('Vernieuwen'));
   async function load() {
+    const mine = ++latest; // a slower, older answer must not replace a newer one
     const rows = await api('GET', '/admin/audit?search=' + encodeURIComponent(search.value) + logTerms(search.value).map(t => '&also=' + encodeURIComponent(t)).join(''));
-    if (!ok()) return;
+    if (!ok() || mine !== latest) return;
     card.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, [_('Tijd'), _('Wie'), _('Actie'), 'VM', 'Details', _('Resultaat')].map(t => h('th', {}, t)))), h('tbody', {}, rows.map(r => h('tr', {}, h('td', { className: 'num small nw' }, when(r.time)), h('td', { title: r.upn }, r.user), h('td', {}, srv(r.action)), h('td', {}, r.vm ? `${r.vm} (${r.vmid})` : ''), h('td', { className: 'wrap small' }, srv(r.detail)), h('td', { className: 'wrap small' }, srv(r.result)))))) : h('div', { className: 'empty' }, _('Niets gevonden')));
   }
-  main.replaceChildren(h('div', { className: 'tablebar' }, h('div', {}, h('h1', {}, _('Logboek')), h('div', { className: 'muted' }, _('De laatste 300 regels die aan je zoekopdracht voldoen'))), search), card);
+  async function refresh() {
+    again.disabled = true;
+    try { await load(); } catch (e) { if (ok()) toast(e.message, 'failed'); }
+    again.disabled = false;
+  }
+  main.replaceChildren(h('div', { className: 'tablebar' }, h('div', {}, h('h1', {}, _('Logboek')), h('div', { className: 'muted' }, _('De laatste 300 regels die aan je zoekopdracht voldoen'))), search, again), card);
   await load();
 }
