@@ -10,6 +10,7 @@ public sealed record DescriptionRequest(string? Description);
 public sealed record DeleteVmRequest(string? Name);
 public sealed record GrantRequest(int[] Vmids, int Version, string? Name, string? Upn);
 
+public sealed record CreateRightRequest(bool Allowed);
 public sealed record UpdateRequest(string? Version);
 
 public static partial class Endpoints
@@ -31,7 +32,7 @@ public static partial class Endpoints
     {
         var api = app.MapGroup("/api");
 
-        api.MapGet("/me", (HttpContext c, Store store) => { var u = Me(c); return new { u.Name, u.Upn, u.IsAdmin, limits = u.IsAdmin ? new Limits() : store.Limits }; });
+        api.MapGet("/me", (HttpContext c, Store store) => { var u = Me(c); return new { u.Name, u.Upn, u.IsAdmin, limits = u.IsAdmin ? new Limits() : store.Limits, canCreate = u.IsAdmin || store.CreateState(u.Oid).Allowed }; });
         api.MapGet("/tasks", (HttpContext c, TaskTracker t) => t.For(Me(c)));
 
         api.MapGet("/vms", async (HttpContext c, VmService vms, TaskTracker t, CancellationToken ct) => (await vms.ListAsync(Me(c), ct)).Select(v => Dto(v, t)));
@@ -61,6 +62,10 @@ public static partial class Endpoints
             var user = Me(c);
             return await console.PrepareAsync(user, await vms.RequireAsync(user, id, ct), ct);
         });
+
+        // Whether somebody may create VMs is decided in HardwareService, for the choices as well as for the creation itself.
+        api.MapGet("/create-choices", (HttpContext c, HardwareService h, CancellationToken ct) => h.CreateChoicesAsync(Me(c), ct));
+        api.MapPost("/vms", (CreateRequest r, HttpContext c, HardwareService h) => h.CreateAsync(Me(c), r, c.RequestAborted));
 
         MapSnapshots(api);
         MapHardware(api);
@@ -116,7 +121,7 @@ public static partial class Endpoints
         }
 
         g.MapGet("", (int id, HttpContext c) => With(c, id, (h, _, vm) => h.ViewAsync(vm, c.RequestAborted)));
-        g.MapGet("/choices", (int id, HttpContext c) => With(c, id, (h, _, vm) => h.ChoicesAsync(vm.Node, c.RequestAborted)));
+        g.MapGet("/choices", (int id, HttpContext c) => With(c, id, (h, u, vm) => h.ChoicesForAsync(u, vm.Node, c.RequestAborted)));
         g.MapPut("/cpu", (int id, CpuRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.CpuAsync(u, vm, r, c.RequestAborted)));
         g.MapPut("/memory", (int id, MemoryRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.MemoryAsync(u, vm, r, c.RequestAborted)));
         g.MapPut("/options", (int id, OptionsRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.OptionsAsync(u, vm, r, c.RequestAborted)));
@@ -136,12 +141,28 @@ public static partial class Endpoints
         static async Task<VmRecord> Vm(HttpContext c, int id) => await c.RequestServices.GetRequiredService<VmService>().RequireAsync(Me(c), id, c.RequestAborted);
 
         var vm = api.MapGroup("/vms").RequireAuthorization(Roles.Admin);
-        vm.MapPost("", (CreateRequest r, HttpContext c, HardwareService h) => h.CreateAsync(Me(c), r, c.RequestAborted));
         vm.MapPost("/{id:int}/clone", async (int id, CloneRequest r, HttpContext c, HardwareService h) => await h.CloneAsync(Me(c), await Vm(c, id), r, c.RequestAborted));
         vm.MapPost("/{id:int}/delete", async (int id, DeleteVmRequest r, HttpContext c, HardwareService h) => await h.DeleteAsync(Me(c), await Vm(c, id), r.Name, c.RequestAborted));
 
         var a = api.MapGroup("/admin").RequireAuthorization(Roles.Admin);
-        a.MapGet("/create-choices", (HardwareService h, CancellationToken ct) => h.CreateChoicesAsync(ct));
+        a.MapGet("/policy", async (Store s, HardwareService h, CancellationToken ct) =>
+        {
+            var c = await h.ClusterChoicesAsync(ct);
+            var (ha, load) = await h.RightsAsync(ct);
+            return new { policy = s.Policy, isoStorages = c.IsoStorages, storages = c.Storages.Select(x => x.Id), c.Bridges, ha, load };
+        });
+        a.MapPut("/policy", async (VmPolicy r, HttpContext c, Store s, HardwareService h, AuditLog audit, CancellationToken ct) =>
+        {
+            var have = await h.ClusterChoicesAsync(ct);
+            var vlans = (r.Vlans ?? []).Distinct().Order().ToArray();
+            if (r.IsoStorage is null || !have.IsoStorages.Contains(r.IsoStorage) || have.Storages.All(x => x.Id != r.DiskStorage)) throw PortalException.Bad("Deze opslag is niet beschikbaar.");
+            if (r.Bridge is null || !have.Bridges.Contains(r.Bridge)) throw PortalException.Bad("Dit netwerk is niet beschikbaar.");
+            if (vlans.Length == 0 || vlans.Any(v => v is < 1 or > 4094)) throw PortalException.Bad("Vul minimaal één VLAN in, tussen 1 en 4094.");
+            var next = r with { Vlans = vlans };
+            s.Update(st => st.Policy = next);
+            audit.Write(Me(c), "Vaste waarden wijzigen", null, $"{next.IsoStorage}, {next.DiskStorage}, {next.Bridge}, VLAN {string.Join(", ", vlans)}", "opgeslagen");
+            return next;
+        });
         a.MapGet("/audit", (AuditLog log, string? search, string[]? also) => log.Read(300, search, also ?? []));
         a.MapGet("/certificates", (CertificateService s, bool? refresh, CancellationToken ct) => s.GetAsync(refresh == true, ct));
         a.MapGet("/update", (UpdateService u, bool? refresh, CancellationToken ct) => u.GetAsync(refresh == true, ct));
@@ -149,9 +170,9 @@ public static partial class Endpoints
         a.MapGet("/limits", (Store s) => s.Limits);
         a.MapPut("/limits", (Limits r, HttpContext c, Store s, AuditLog audit) =>
         {
-            if (r.MaxCores < 1 || r.MaxMemoryMb < 16 || r.MaxDiskGb < 1) throw PortalException.Bad("Een limiet moet groter dan nul zijn. Laat het veld leeg voor onbeperkt.");
+            if (r.MaxCores < 1 || r.MaxMemoryMb < 16 || r.MaxDiskGb < 1 || r.MaxNewPerMonth < 1) throw PortalException.Bad("Een limiet moet groter dan nul zijn. Laat het veld leeg voor onbeperkt.");
             s.Update(st => st.Limits = r);
-            audit.Write(Me(c), "Limieten wijzigen", null, $"cores {r.MaxCores?.ToString() ?? "onbeperkt"}, MB {r.MaxMemoryMb?.ToString() ?? "onbeperkt"}, GB {r.MaxDiskGb?.ToString() ?? "onbeperkt"}", "opgeslagen");
+            audit.Write(Me(c), "Limieten wijzigen", null, $"cores {r.MaxCores?.ToString() ?? "onbeperkt"}, MB {r.MaxMemoryMb?.ToString() ?? "onbeperkt"}, GB {r.MaxDiskGb?.ToString() ?? "onbeperkt"}, VM's per maand {r.MaxNewPerMonth?.ToString() ?? "onbeperkt"}", "opgeslagen");
             return r;
         });
 
@@ -167,12 +188,12 @@ public static partial class Endpoints
                 var known = stored.TryGetValue(oid, out var s);
                 return new
                 {
-                    oid, name = m?.Name ?? s.Name, upn = m?.Upn ?? s.Upn, isAdmin = m?.IsAdmin ?? s.IsAdmin, lastLogin = s.LastLogin, version = s.Version,
+                    oid, name = m?.Name ?? s.Name, upn = m?.Upn ?? s.Upn, isAdmin = m?.IsAdmin ?? s.IsAdmin, lastLogin = s.LastLogin, version = s.Version, canCreate = store.CreateState(oid).Allowed, created = store.CreateState(oid).Created,
                     inGroup = members is null || m is not null,
                     vmids = known ? s.Grants.Where(g => inv.Any(v => VmService.Matches(g, v))).Select(g => g.Vmid).ToArray() : [],
                 };
             }).OrderBy(u => u.name, StringComparer.OrdinalIgnoreCase);
-            return new { users, source = members is not null ? "entra" : entra.ReadsGroups ? "error" : "logins" };
+            return new { users, maxNew = store.Limits.MaxNewPerMonth, source = members is not null ? "entra" : entra.ReadsGroups ? "error" : "logins" };
         });
 
         a.MapPut("/users/{oid}/vms", async (string oid, GrantRequest r, HttpContext c, Store store, VmService vms, EntraDirectory dir, AuditLog audit, CancellationToken ct) =>
@@ -192,10 +213,12 @@ public static partial class Endpoints
                 next.Add(have.TryGetValue(id, out var g) ? g
                     : new Grant(id, v.Uid, v.Uid is null ? await vms.SmbiosAsync(v, ct) : null, v.Name, admin.Upn, DateTimeOffset.UtcNow));
             }
+            // A VM that is being created right now is not in the inventory yet; its maker keeps the right.
+            next.AddRange(store.GrantsOf(oid).Where(g => g.Uid is null && g.SmbiosId is not null && g.GrantedAt > DateTimeOffset.UtcNow.AddHours(-1) && !inv.ContainsKey(g.Vmid)));
             var version = store.Update(s =>
             {
                 if (!s.Users.TryGetValue(oid, out var u)) s.Users[oid] = u = new StoredUser { Oid = oid, Name = member!.Name, Upn = member.Upn, IsAdmin = member.IsAdmin };
-                if (u.Version != r.Version) throw new PortalException(409, "De andere beheerder heeft deze rechten net gewijzigd. Vernieuw de lijst.");
+                if (u.Version != r.Version) throw new PortalException(409, "Deze rechten zijn net gewijzigd. Vernieuw de lijst.");
                 u.Grants = next;
                 return ++u.Version;
             });
@@ -203,6 +226,30 @@ public static partial class Endpoints
             foreach (var id in wanted.Except(have.Keys)) audit.Write(admin, "Recht toekennen", inv[id].Ref, who, "opgeslagen");
             foreach (var id in have.Keys.Except(wanted)) audit.Write(admin, "Recht intrekken", inv[id].Ref, who, "opgeslagen");
             return new { version };
+        });
+
+        async Task<string> Change(string oid, EntraDirectory dir, Store store, Action<StoredUser> change, CancellationToken ct)
+        {
+            var member = (await dir.MembersAsync(false, ct))?.FirstOrDefault(m => m.Oid == oid);
+            return store.Update(s =>
+            {
+                if (!s.Users.TryGetValue(oid, out var u))
+                    s.Users[oid] = u = member is null ? throw new PortalException(404, "Deze gebruiker is niet bekend.") : new StoredUser { Oid = oid, Name = member.Name, Upn = member.Upn, IsAdmin = member.IsAdmin };
+                change(u);
+                return u.Upn;
+            });
+        }
+        a.MapPut("/users/{oid}/create", async (string oid, CreateRightRequest r, HttpContext c, Store store, EntraDirectory dir, AuditLog audit, CancellationToken ct) =>
+        {
+            var who = await Change(oid, dir, store, u => u.CanCreate = r.Allowed, ct);
+            audit.Write(Me(c), r.Allowed ? "VM's aanmaken toestaan" : "VM's aanmaken intrekken", null, who, "opgeslagen");
+            return new { r.Allowed };
+        });
+        a.MapPost("/users/{oid}/create-reset", async (string oid, HttpContext c, Store store, EntraDirectory dir, AuditLog audit, CancellationToken ct) =>
+        {
+            var who = await Change(oid, dir, store, u => u.CreateCount = 0, ct);
+            audit.Write(Me(c), "Maandteller resetten", null, who, "opgeslagen");
+            return new { created = 0 };
         });
     }
 }

@@ -14,7 +14,10 @@ public sealed record VmRecord(int Vmid, string Name, string Node, string Status,
 public sealed record VmDto(int Vmid, string Name, string Status, double Cpu, int Cores, long Mem, long MaxMem, long Disk, long Uptime,
     string[] Tags, string? Lock, bool Template, bool Busy);
 
-public sealed record Snapshot(DateTime At, IReadOnlyList<VmRecord> Vms, string[] OnlineNodes);
+/// <summary>MaxMem is 0 when the service account may not see the load of the hosts (Sys.Audit on /nodes).</summary>
+public sealed record NodeLoad(string Name, double Cpu, long Mem, long MaxMem);
+
+public sealed record Snapshot(DateTime At, IReadOnlyList<VmRecord> Vms, NodeLoad[] Online);
 
 /// <summary>Keeps host names and addresses out of everything that is sent to the browser.</summary>
 public sealed class HostNameFilter(ProxmoxOptions o)
@@ -65,7 +68,7 @@ public sealed class VmService(ProxmoxClient pve, Store store, HostNameFilter fil
                 r.Dbl("cpu"), (int)r.Num("maxcpu"), r.Num("mem"), r.Num("maxmem"), r.Num("maxdisk"), r.Num("uptime"),
                 (r.Str("tags") ?? "").Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries), r.Str("lock"), r.Num("template") == 1, r.Str("hastate") is not null))
                 .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
-            var snap = new Snapshot(DateTime.UtcNow, vms, [.. nodes.Where(n => n.Str("status") == "online").Select(n => n.Str("node")!)]);
+            var snap = new Snapshot(DateTime.UtcNow, vms, [.. nodes.Where(n => n.Str("status") == "online").Select(n => new NodeLoad(n.Str("node")!, n.Dbl("cpu"), n.Num("mem"), n.Num("maxmem")))]);
             await BindIdentitiesAsync(vms, ct);
             return _cache = snap;
         }

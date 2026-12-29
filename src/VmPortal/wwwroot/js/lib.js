@@ -68,7 +68,7 @@ export function form({ title, intro, fields = [], ok = _('Opslaan'), danger, sub
         ev.preventDefault();
         const v = {};
         for (const [n, [i, f]] of Object.entries(inputs))
-          v[n] = f.type === 'checkbox' ? i.checked : f.type === 'number' ? (i.value === '' ? null : Number(i.value)) : i.value;
+          v[n] = f.type === 'checkbox' ? i.checked : f.type === 'number' || f.number ? (i.value === '' ? null : Number(i.value)) : i.value;
         go.disabled = true; err.hidden = true;
         try { const r = await submit(v); resolve(r ?? true); d.close(); }
         catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }

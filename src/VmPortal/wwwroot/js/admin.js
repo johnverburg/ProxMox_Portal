@@ -1,27 +1,10 @@
 import { h, api, toast, gb, when, status, form, follow } from './lib.js';
 import { _, srv, logTerms } from './i18n.js';
 
-const OS = [['l26', 'Linux'], ['win11', _('Windows 11 / Server 2022 en 2025')], ['win10', _('Windows 10 / Server 2016 en 2019')], ['other', _('Anders')]];
-
-export async function createVm(done) {
-  let c; try { c = await api('GET', '/admin/create-choices'); } catch (e) { return toast(e.message, 'failed'); }
-  const t = await form({
-    title: _('VM aanmaken'), ok: _('Aanmaken'), intro: _('De portal kiest zelf de host met de meeste ruimte.'), fields: [
-      { name: 'name', label: _('Naam'), required: true, hint: _('Letters, cijfers, streepjes en punten') }, { name: 'vmid', label: _('VM-nummer'), type: 'number', min: 100, hint: _('Leeg = eerste vrije nummer') },
-      { name: 'osType', label: _('Besturingssysteem'), type: 'select', options: OS }, { name: 'iso', label: _('Installatie-ISO'), type: 'select', options: [['', _('Geen')], ...c.isos.map(i => [i.id, i.text])] },
-      { name: 'cores', label: 'Cores', type: 'number', min: 1, value: 2, required: true }, { name: 'gb', label: _('Geheugen (GB)'), type: 'number', min: 0.5, step: 0.5, value: 4, required: true },
-      { name: 'diskGb', label: _('Schijf (GB)'), type: 'number', min: 1, value: 64, required: true }, { name: 'storage', label: _('Opslag'), type: 'select', options: c.storages.map(s => [s.id, _('{0} – {1} vrij', s.id, gb(s.free))]) },
-      { name: 'bridge', label: _('Netwerk'), type: 'select', options: c.bridges }, { name: 'vlan', label: 'VLAN', type: 'number', min: 1, max: 4094, hint: _('Leeg = geen VLAN') },
-      { name: 'uefi', label: 'UEFI', type: 'checkbox', value: true }, { name: 'tpm', label: 'TPM 2.0', type: 'checkbox', hint: _('Nodig voor Windows 11') }, { name: 'start', label: _('Direct starten'), type: 'checkbox' }],
-    submit: ({ gb: g, ...v }) => api('POST', '/vms', { sockets: 1, memoryMb: Math.round(g * 1024), ...v })
-  });
-  if (t) follow(t, done);
-}
-
 export async function cloneVm(vm) {
   let c; try { c = await api('GET', `/vms/${vm.vmid}/hardware/choices`); } catch (e) { return toast(e.message, 'failed'); }
   const t = await form({
-    title: _('{0} klonen', vm.name), ok: _('Klonen'), fields: [{ name: 'name', label: _('Naam van de kloon'), required: true, value: vm.name + _('-kloon') }, { name: 'vmid', label: _('VM-nummer'), type: 'number', min: 100, hint: _('Leeg = eerste vrije nummer') },
+    title: _('{0} klonen', vm.name), ok: _('Klonen'), fields: [{ name: 'name', label: _('Naam van de kloon'), required: true, value: vm.name + _('-kloon') },
       { name: 'storage', label: _('Opslag'), type: 'select', options: [['', _('Zelfde als origineel')], ...c.storages.map(s => [s.id, s.id])] }, vm.template && { name: 'linked', label: _('Gekoppelde kloon'), type: 'checkbox', hint: _('Sneller en kleiner, maar blijft afhankelijk van het sjabloon.') }].filter(Boolean),
     submit: v => api('POST', `/vms/${vm.vmid}/clone`, { linked: false, ...v })
   });
@@ -39,6 +22,7 @@ export async function deleteVm(vm) {
 export async function users(main, ok) {
   let data, vms, sel, checked, dirty = false;
   const search = h('input', { type: 'search', placeholder: _('Zoek gebruiker'), 'aria-label': _('Zoek gebruiker'), oninput: left }), vmSearch = h('input', { type: 'search', placeholder: _('Zoek VM'), 'aria-label': _('Zoek VM'), oninput: draw });
+  const may = h('div', { className: 'may' });
   const people = h('ul', { className: 'pick' }), right = h('div', { className: 'card' }), info = h('div');
   async function load(refresh) {
     [data, vms] = await Promise.all([api('GET', '/admin/users' + (refresh ? '?refresh=true' : '')), api('GET', '/vms')]);
@@ -47,11 +31,24 @@ export async function users(main, ok) {
     info.replaceChildren(...(data.source === 'logins' ? [h('div', { className: 'msg' }, _("Gebruikers verschijnen hier nadat ze één keer hebben ingelogd. Vul de groep-ID's in de configuratie in om groepsleden direct te zien."))] : data.source === 'error' ? [h('div', { className: 'msg bad' }, _('De Entra-groep kan nu niet worden gelezen. Je ziet alleen gebruikers die eerder hebben ingelogd.'))] : []));
     choose(data.users.find(u => u.oid === sel?.oid) ?? null);
   }
-  function choose(u) { sel = u; checked = new Set(u?.vmids ?? []); dirty = false; vmSearch.value = ''; left(); draw(); }
+  function choose(u) { sel = u; checked = new Set(u?.vmids ?? []); dirty = false; vmSearch.value = ''; left(); rights(); draw(); }
+  /** Works right away, separate from the ticks below it. */
+  function rights() {
+    if (!sel || sel.isAdmin) return may.replaceChildren();
+    const url = `/admin/users/${encodeURIComponent(sel.oid)}/`, u = sel;
+    const run = async (call, text) => {
+      try { await call(); toast(text, 'ok'); } catch (e) { toast(e.message, 'failed'); }
+      try { const fresh = (await api('GET', '/admin/users')).users.find(x => x.oid === u.oid); if (fresh) Object.assign(u, { canCreate: fresh.canCreate, created: fresh.created }); } catch { /* the next load shows it */ }
+      if (ok()) { left(); rights(); }
+    };
+    may.replaceChildren(h('label', { className: 'check' }, h('input', { type: 'checkbox', role: 'switch', checked: u.canCreate, onchange: e => { const allowed = e.target.checked; run(() => api('PUT', url + 'create', { allowed }), allowed ? _("{0} mag nu VM's aanmaken", u.name) : _("{0} mag geen VM's meer aanmaken", u.name)); } }),
+      h('span', {}, _("Mag VM's aanmaken"), h('small', {}, data.maxNew ? _('Deze maand: {0} van {1}', u.created, data.maxNew) : _('Deze maand: {0}', u.created)))),
+      h('button', { className: 'btn mini', disabled: !u.created, onclick: () => run(() => api('POST', url + 'create-reset'), _('Teller van {0} staat op 0', u.name)) }, _('Teller resetten')));
+  }
   function left() {
     const q = search.value.trim().toLowerCase(), list = data.users.filter(u => `${u.name} ${u.upn}`.toLowerCase().includes(q));
     people.replaceChildren(...(list.length ? list.map(u => h('li', {}, h('button', { 'aria-pressed': String(u.oid === sel?.oid), onclick: () => { if (!dirty || confirm(_('Je hebt niet-opgeslagen vinkjes. Toch wisselen?'))) choose(u); } }, h('strong', {}, u.name),
-      h('div', { className: 'muted small wrap' }, u.isAdmin ? _("Beheerder – alle VM's") : u.vmids.length === 1 ? '1 VM' : _("{0} VM's", u.vmids.length), u.inGroup ? '' : _(' – niet meer in de groep'))))) : [h('li', { className: 'empty' }, _('Geen gebruikers'))]));
+      h('div', { className: 'muted small wrap' }, u.isAdmin ? _("Beheerder – alle VM's") : u.vmids.length === 1 ? '1 VM' : _("{0} VM's", u.vmids.length), !u.isAdmin && u.canCreate && _(' – mag aanmaken'), u.inGroup ? '' : _(' – niet meer in de groep'))))) : [h('li', { className: 'empty' }, _('Geen gebruikers'))]));
   }
   function draw() {
     if (!sel) return right.replaceChildren(h('div', { className: 'empty' }, h('strong', {}, _('Kies een gebruiker')), _("Daarna vink je aan op welke VM's deze persoon volledige rechten heeft.")));
@@ -64,7 +61,7 @@ export async function users(main, ok) {
     const box = h('div', { className: 'vms' }, shown.length ? shown.map(v => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: checked.has(v.vmid), onchange: e => { e.target.checked ? checked.add(v.vmid) : checked.delete(v.vmid); update(); } }), h('span', {}, v.name), h('span', { className: 'muted small' }, v.vmid), status(v.status))) : h('div', { className: 'empty' }, _("Geen VM's gevonden")));
     const typing = document.activeElement === vmSearch;
     right.replaceChildren(h('div', { className: 'ch' }, h('div', {}, h('h2', {}, sel.name), h('div', { className: 'muted small' }, sel.upn, sel.lastLogin ? _(' – laatst ingelogd {0}', when(sel.lastLogin)) : _(' – nog niet ingelogd'))), h('span', { className: 'spacer' }), vmSearch,
-      h('button', { className: 'btn mini', onclick: () => all(true) }, q ? _('Gevonden aanvinken') : _('Alles aanvinken')), h('button', { className: 'btn mini', onclick: () => all(false) }, _('Uitvinken'))), box, h('div', { className: 'foot' }, count, save));
+      h('button', { className: 'btn mini', onclick: () => all(true) }, q ? _('Gevonden aanvinken') : _('Alles aanvinken')), h('button', { className: 'btn mini', onclick: () => all(false) }, _('Uitvinken'))), may, box, h('div', { className: 'foot' }, count, save));
     box.scrollTop = at; update();
     if (typing) vmSearch.focus();
   }
@@ -78,15 +75,35 @@ export async function users(main, ok) {
 }
 
 export async function limits(main, ok) {
-  const l = await api('GET', '/admin/limits');
+  const [l, p] = await Promise.all([api('GET', '/admin/limits'), api('GET', '/admin/policy').catch(e => ({ error: e.message }))]);
   if (!ok()) return;
   const f = (name, label, value, step) => h('label', {}, label, h('input', { name, type: 'number', min: step ?? 1, step: step ?? 1, value: value ?? '', placeholder: _('Onbeperkt') }));
   const n = x => x === '' ? null : Number(x);
-  main.replaceChildren(h('div', { className: 'head' }, h('div', {}, h('h1', {}, _('Limieten')), h('div', { className: 'muted' }, _("Maximum per VM voor gebruikers. Leeg = onbeperkt. Beheerders hebben geen limiet, en bestaande VM's blijven zoals ze zijn.")))),
-    h('div', { className: 'card narrow' }, h('form', { className: 'note', onsubmit: async e => {
-      e.preventDefault(); const d = e.target.elements;
-      try { await api('PUT', '/admin/limits', { maxCores: n(d.cores.value), maxMemoryMb: d.mem.value === '' ? null : Math.round(Number(d.mem.value) * 1024), maxDiskGb: n(d.disk.value) }); toast(_('Limieten opgeslagen'), 'ok'); } catch (x) { toast(x.message, 'failed'); }
-    } }, f('cores', _('CPU-cores'), l.maxCores), f('mem', _('Geheugen (GB)'), l.maxMemoryMb && l.maxMemoryMb / 1024, 0.5), f('disk', _('Totale schijfruimte (GB)'), l.maxDiskGb), h('div', { className: 'actions' }, h('button', { className: 'btn primary' }, _('Opslaan'))))));
+  const card = (title, intro, submit, ...fields) => h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, title)), h('form', { className: 'note', onsubmit: async e => {
+    e.preventDefault(); const b = e.target.querySelector('.actions .btn'); b.disabled = true;
+    try { await submit(e.target.elements); } catch (x) { toast(x.message, 'failed'); }
+    b.disabled = false;
+  } }, h('p', { className: 'muted small' }, intro), fields, h('div', { className: 'actions' }, h('button', { className: 'btn primary' }, _('Opslaan')))));
+  const pick = (name, label, list, value) => h('label', {}, label, h('select', { name, required: true }, h('option', { value: '', selected: !value }, _('Kies…')), [...new Set([...list, ...(value ? [value] : [])])].map(o => h('option', { value: o, selected: o === value }, o))));
+  const right = (good, yes, no, command) => h('div', { className: 'right' }, h('strong', { className: good ? 'yes' : 'no' }, good ? '✓ ' + yes : '✗ ' + no), !good && h('pre', { tabIndex: 0 }, command));
+
+  main.replaceChildren(h('div', { className: 'head' }, h('div', {}, h('h1', {}, _('Limieten')), h('div', { className: 'muted' }, _("Regels voor gebruikers en voor nieuwe VM's. Bestaande VM's blijven zoals ze zijn.")))),
+    h('div', { className: 'cards' },
+      card(_('Limieten voor gebruikers'), _('Leeg = onbeperkt. Beheerders hebben geen limiet.'), async d => {
+        await api('PUT', '/admin/limits', { maxCores: n(d.cores.value), maxMemoryMb: d.mem.value === '' ? null : Math.round(Number(d.mem.value) * 1024), maxDiskGb: n(d.disk.value), maxNewPerMonth: n(d.month.value) });
+        toast(_('Limieten opgeslagen'), 'ok');
+      }, f('cores', _('CPU-cores per VM'), l.maxCores), f('mem', _('Geheugen per VM (GB)'), l.maxMemoryMb && l.maxMemoryMb / 1024, 0.5), f('disk', _('Totale schijfruimte per VM (GB)'), l.maxDiskGb), f('month', _("Nieuwe VM's per gebruiker per maand"), l.maxNewPerMonth)),
+      p.error ? h('div', { className: 'msg bad' }, p.error) : card(_("Vaste waarden voor nieuwe VM's"), _('Deze waarden kan niemand wijzigen in de wizard. Voor gebruikers gelden ze ook op het tabblad Hardware.'), async d => {
+        const vlans = d.vlans.value.split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (vlans.some(v => !Number.isInteger(v))) throw new Error(_('Vul minimaal één VLAN in, tussen 1 en 4094.'));
+        const r = await api('PUT', '/admin/policy', { isoStorage: d.iso.value, diskStorage: d.disk.value, bridge: d.bridge.value, vlans });
+        d.vlans.value = r.vlans.join(', '); toast(_('Vaste waarden opgeslagen'), 'ok');
+      }, pick('iso', _('Opslag met ISO-bestanden'), p.isoStorages, p.policy.isoStorage), pick('disk', _('Opslag voor schijven'), p.storages, p.policy.diskStorage), pick('bridge', _('Netwerk'), p.bridges, p.policy.bridge),
+        h('label', {}, _("Toegestane VLAN's"), h('input', { name: 'vlans', required: true, autocomplete: 'off', value: (p.policy.vlans ?? []).join(', ') }), h('small', {}, _('Nummers met een komma ertussen, bijvoorbeeld 10, 20')))),
+      !p.error && h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, _('Rechten van de portal in Proxmox'))), h('div', { className: 'note plain' },
+        right(p.ha, _("VM's toevoegen aan High Availability"), _("VM's toevoegen aan High Availability: recht ontbreekt. VM's aanmaken werkt nog niet."), 'pveum role add VmPortalHA --privs "Sys.Console"\npveum acl modify / --users svc-portal@pve \\\n  --roles VmPortalHA --propagate 0'),
+        right(p.load, _('De belasting van de hosts zien'), _('De belasting van de hosts zien: recht ontbreekt. De portal telt nu alleen het uitgedeelde geheugen.'), 'pveum role add VmPortalNodes --privs "Sys.Audit"\npveum acl modify /nodes --users svc-portal@pve \\\n  --roles VmPortalNodes'),
+        !(p.ha && p.load) && h('p', { className: 'muted small' }, _('Voer de opdrachten als root uit op één Proxmox-host en vernieuw daarna deze pagina.'))))));
 }
 
 export async function audit(main, ok) {

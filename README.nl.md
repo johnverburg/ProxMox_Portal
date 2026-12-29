@@ -9,7 +9,8 @@ Portal voor Proxmox VE 9.3 met Entra ID-login. Gebruikers zien en beheren alleen
 | Snapshots maken, bewerken, terugzetten, verwijderen | ja | ja |
 | Hardware toevoegen, wijzigen, verwijderen | ja | ja |
 | Console | ja | ja |
-| VM aanmaken, klonen, verwijderen | nee | ja |
+| VM aanmaken met een wizard | als een beheerder dat toestaat | ja |
+| VM klonen, verwijderen | nee | ja |
 | Rechten, limieten, logboek, portal bijwerken | nee | ja |
 
 ## Installeren
@@ -128,6 +129,31 @@ Het script geeft de app pool ook leesrecht op de private key van het Entra-certi
 3. Log in als die gebruiker. Je ziet alleen de test-VM.
 4. Doorloop start, stop, snapshot, terugzetten, schijf toevoegen en console.
 5. Trek het recht in terwijl de console openstaat. Die sluit binnen ongeveer tien seconden.
+
+## VM's aanmaken
+
+Gebruikers kunnen zelf VM's aanmaken met een wizard van acht stappen, als een beheerder dat toestaat. De maker krijgt het vinkje voor zijn VM meteen. Eenmalig instellen:
+
+1. **Rechten in Proxmox.** Voer `1-setup-proxmox.sh` van deze versie opnieuw uit op één host (het wachtwoord blijft hetzelfde), of alleen deze opdrachten als root. Op de pagina **Limieten** zie je of beide rechten er zijn.
+
+   ```bash
+   pveum role add VmPortalHA --privs "Sys.Console"
+   pveum acl modify / --users svc-portal@pve --roles VmPortalHA --propagate 0
+   pveum role add VmPortalNodes --privs "Sys.Audit"
+   pveum acl modify /nodes --users svc-portal@pve --roles VmPortalNodes
+   ```
+
+   Het eerste recht is nodig om VM's aan High Availability toe te voegen. **Laat `--propagate 0` staan:** anders krijgt het account ook toegang tot de shell van de hosts. Het account kan de HA-instellingen van alle VM's wijzigen. Het tweede recht is alleen lezen en toont de belasting van de hosts.
+2. **Limieten > Vaste waarden voor nieuwe VM's.** Kies de ISO-opslag, de schijfopslag en het netwerk, en vul de toegestane VLAN's in. Daarna gelden ze voor gebruikers ook op het tabblad Hardware. Wat een VM al heeft, mag blijven. Beheerders blijven daar vrij.
+3. **Limieten > Limieten voor gebruikers.** Standaard mag een gebruiker 3 VM's per kalendermaand aanmaken.
+4. **Gebruikers > de persoon > Mag VM's aanmaken.** Met *Teller resetten* begint de maand voor die persoon opnieuw.
+
+Goed om te weten:
+
+- Elke nieuwe VM en kloon wordt aan High Availability toegevoegd. Zet zo'n VM uit met **Afsluiten** in de portal: sluit je hem in de VM zelf af, dan start HA hem weer op.
+- De host wordt één keer gekozen, bij het aanmaken: die waarvan het drukste onderdeel (processor of geheugen) het minst belast is en die genoeg vrij geheugen heeft. HA kan de VM later verplaatsen.
+- Bij Windows is een tweede cd-station met de VirtIO-drivers verplicht. De installatie van Windows toont de schijf nadat je daarvan de driver `vioscsi` hebt geladen.
+- Verwijderde VM's tellen mee voor de maand. Mislukte pogingen niet.
 
 ## Bijwerken
 

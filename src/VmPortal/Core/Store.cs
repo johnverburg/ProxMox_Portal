@@ -14,15 +14,26 @@ public sealed class StoredUser
     public bool IsAdmin { get; set; }
     public int Version { get; set; }
     public List<Grant> Grants { get; set; } = [];
+    /// <summary>May create VMs. Only matters for portal users; administrators always may.</summary>
+    public bool CanCreate { get; set; }
+    public string CreateMonth { get; set; } = "";
+    public int CreateCount { get; set; }
 }
 
-/// <summary>Limits per VM for portal users. null = unlimited. Admins are never limited.</summary>
-public sealed record Limits(int? MaxCores = null, int? MaxMemoryMb = null, int? MaxDiskGb = null);
+/// <summary>Limits per VM for portal users, and how many VMs a user may create per calendar month. null = unlimited. Admins are never limited.</summary>
+public sealed record Limits(int? MaxCores = null, int? MaxMemoryMb = null, int? MaxDiskGb = null, int? MaxNewPerMonth = 3);
+
+/// <summary>Fixed values for new VMs. They also bind users on the Hardware tab. Nothing is fixed until an administrator has saved this once.</summary>
+public sealed record VmPolicy(string? IsoStorage = null, string? DiskStorage = null, string? Bridge = null, int[]? Vlans = null)
+{
+    public bool Ready => IsoStorage is not null && DiskStorage is not null && Bridge is not null && Vlans is { Length: > 0 };
+}
 
 public sealed class StoreState
 {
     public Dictionary<string, StoredUser> Users { get; set; } = [];
     public Limits Limits { get; set; } = new();
+    public VmPolicy Policy { get; set; } = new();
 }
 
 /// <summary>Small file-backed store: the state fits in memory and every change is written atomically with a .bak copy.</summary>
@@ -57,6 +68,38 @@ public sealed class Store
     }
 
     public Limits Limits => Read(s => s.Limits);
+    public VmPolicy Policy => Read(s => s.Policy);
+
+    static string ThisMonth => DateTime.Now.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+    static int Created(StoredUser u) => u.CreateMonth == ThisMonth ? u.CreateCount : 0;
+
+    public (bool Allowed, int Created) CreateState(string oid) => Read(s => s.Users.TryGetValue(oid, out var u) ? (u.CanCreate, Created(u)) : (false, 0));
+
+    /// <summary>
+    /// Counts the new VM and gives its maker the right to it in one step, before Proxmox starts. The SMBIOS UUID is chosen by the
+    /// portal, so the right fits only this VM and survives a restart of the portal halfway.
+    /// </summary>
+    public void StartCreate(PortalUser user, int vmid, string smbios, string name) => Update(s =>
+    {
+        if (user.IsAdmin) return true;
+        if (!s.Users.TryGetValue(user.Oid, out var u) || !u.CanCreate) throw new PortalException(403, "Je mag geen VM's aanmaken. Vraag een beheerder om dit aan te zetten.");
+        if (Created(u) >= s.Limits.MaxNewPerMonth) throw new PortalException(403, $"Je hebt deze maand al {Created(u)} VM's aangemaakt. Een beheerder kan dit voor je resetten.");
+        (u.CreateCount, u.CreateMonth) = (Created(u) + 1, ThisMonth);
+        u.Grants.RemoveAll(g => g.Vmid == vmid);
+        u.Grants.Add(new Grant(vmid, null, smbios, name, "portal", DateTimeOffset.UtcNow));
+        u.Version++;
+        return true;
+    });
+
+    /// <summary>The VM was not made: take back the right and the count.</summary>
+    public void UndoCreate(PortalUser user, string smbios) => Update(s =>
+    {
+        if (!s.Users.TryGetValue(user.Oid, out var u) || u.Grants.RemoveAll(g => g.SmbiosId == smbios) == 0) return false;
+        if (u.CreateMonth == ThisMonth && u.CreateCount > 0) u.CreateCount--;
+        u.Version++;
+        return true;
+    });
+
     public Grant[] GrantsOf(string oid) => Read(s => s.Users.TryGetValue(oid, out var u) ? u.Grants.ToArray() : []);
 
     public void RecordLogin(PortalUser user) => Update(s =>

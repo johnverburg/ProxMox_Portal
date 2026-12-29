@@ -2,7 +2,8 @@ import { h, api, toast, gb, uptime, when, status, form, follow } from './lib.js'
 import { hardware } from './hardware.js';
 import { certificates } from './certificates.js';
 import { updates } from './update.js';
-import { users, limits, audit, createVm, cloneVm, deleteVm } from './admin.js';
+import { users, limits, audit, cloneVm, deleteVm } from './admin.js';
+import { createVm } from './wizard.js';
 import { _, page } from './i18n.js';
 
 page();
@@ -43,7 +44,7 @@ async function list(mine) {
   const filter = h('select', { 'aria-label': 'Status', onchange: draw }, h('option', { value: '' }, _('Alle statussen')), h('option', { value: 'running' }, _('Aan')), h('option', { value: 'stopped' }, _('Uit')));
   const body = h('div', { className: 'tablewrap' }), count = document.getElementById('count');
   main.replaceChildren(h('div', { className: 'tablebar' }, h('h1', {}, me.isAdmin ? _("Alle VM's") : _("Mijn VM's")),
-    h('div', { className: 'bar' }, search, filter, me.isAdmin && h('button', { className: 'btn primary', onclick: () => createVm(reload) }, _('VM aanmaken')))), body);
+    h('div', { className: 'bar' }, search, filter, me.canCreate && h('button', { className: 'btn primary', onclick: () => createVm(reload) }, _('VM aanmaken')))), body);
   async function reload() { vms = await api('GET', '/vms'); if (alive(mine)) draw(); }
   function draw() {
     const q = search.value.trim().toLowerCase();
@@ -121,7 +122,7 @@ async function snapshots(body, id, ok, vm, changed) {
         h('td', {}, h('strong', {}, s.name), ' ', s.memory && h('span', { className: 'tag' }, _('met geheugen')), ' ', s.name === parent && h('span', { className: 'tag' }, _('huidige basis'))),
         h('td', { className: 'num' }, when(s.time * 1000)), h('td', { className: 'hide-s wrap' }, s.description),
         h('td', { className: 'acts' },
-          h('button', { className: 'btn mini', onclick: () => act({ title: _('Terugzetten naar {0}', s.name), intro: 'Alles wat na dit snapshot is gewijzigd, gaat verloren.', ok: 'Terugzetten', danger: true, submit: () => api('POST', `${url}/${s.name}/rollback`) }) }, _('Terugzetten')),
+          h('button', { className: 'btn mini', onclick: () => act({ title: _('Terugzetten naar {0}', s.name), intro: _('Alles wat na dit snapshot is gewijzigd, gaat verloren.'), ok: _('Terugzetten'), danger: true, submit: () => api('POST', `${url}/${s.name}/rollback`) }) }, _('Terugzetten')),
           h('button', { className: 'btn mini', onclick: () => act({ title: `Snapshot ${s.name}`, fields: [{ name: 'description', label: _('Omschrijving'), type: 'textarea', value: s.description }], submit: v => api('PUT', `${url}/${s.name}`, v) }) }, _('Bewerken')),
           h('button', { className: 'btn mini danger', onclick: () => act({ title: _('Snapshot {0} verwijderen', s.name), intro: _('Je kunt daarna niet meer terug naar dit moment. De VM zelf verandert niet.'), ok: _('Verwijderen'), danger: true, submit: () => api('DELETE', `${url}/${s.name}`) }) }, _('Verwijderen')))))))
         : h('div', { className: 'empty' }, h('strong', {}, _('Nog geen snapshots')), _('Maak er een voordat je iets spannends doet.'))));

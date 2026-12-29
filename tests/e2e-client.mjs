@@ -59,6 +59,15 @@ if (mode === 'basic') {
   assert(c.status === 200, 'console is prepared', c);
   const ws = await console101(anna.cookie, c.body.id);
   assert(ws === 'RFB', 'console works through IIS websockets', ws);
+  assert((await anna.call('GET', '/create-choices')).status === 403, 'user without permission cannot create VMs');
+  const fixed = await admin.call('PUT', '/admin/policy', { isoStorage: 'cephfs', diskStorage: 'ceph', bridge: 'vmbr1', vlans: [50] });
+  assert(fixed.status === 200, 'fixed values are saved', fixed);
+  assert((await admin.call('PUT', `/admin/users/${id}/create`, { allowed: true })).status === 200, 'user may create VMs');
+  const made = await anna.call('POST', '/vms', { name: 'e2e-new', osType: 'l26', iso: 'cephfs:iso/debian-13.iso', machine: 'pc', bios: 'seabios', scsiController: 'virtio-scsi-single', disks: [{ sizeGb: 32, discard: true, ioThread: true, backup: true }], sockets: 1, cores: 2, cpuType: 'x86-64-v2-AES', memoryMb: 4096, vlan: 50, start: true });
+  assert(made.status === 200, 'user creates a VM', made);
+  let job; for (let t = 0; t < 20 && job?.state !== 'ok'; t++) { await sleep(500); job = (await anna.call('GET', '/tasks')).body.find(x => x.id === made.body.id); }
+  assert(job?.state === 'ok' && !job.message, 'VM is created and added to HA', job);
+  assert((await anna.call('GET', '/vms')).body.some(v => v.name === 'e2e-new' && v.status === 'running'), 'maker sees the new VM right away');
   const i = await admin.call('GET', '/admin/update?refresh=true');
   assert(i.body.canInstall && i.body.status === null, 'update helper is found and readable', i);
 } else {

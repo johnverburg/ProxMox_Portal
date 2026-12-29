@@ -27,7 +27,8 @@ a dark theme. Dutch manual: [README.nl.md](README.nl.md).
 | Create, edit, roll back and delete snapshots | yes | yes |
 | Add, change and remove hardware | yes | yes |
 | Full console in the browser | yes | yes |
-| Create, clone and delete VMs | no | yes |
+| Create VMs with a wizard | when an administrator allows it | yes |
+| Clone and delete VMs | no | yes |
 | Rights, limits and activity log | no | yes |
 | Update the portal with one button | no | yes |
 | See the certificates and their expiry dates | no | yes |
@@ -35,6 +36,8 @@ a dark theme. Dutch manual: [README.nl.md](README.nl.md).
 - An Entra group decides who can sign in, and who is a user or an administrator.
 - Administrators tick the VMs per user. Withdrawing a right also closes an open console.
 - CPU, memory and disk limits per VM are unlimited by default and can be set in the portal.
+- New VMs get fixed storage and network, a VLAN from your list and High Availability, and start on the
+  least loaded host. See [Creating VMs](#creating-vms).
 - Virtual machines only; LXC containers are not shown.
 
 ## How it works
@@ -208,6 +211,40 @@ The script also gives the app pool read access to the private key of the Entra c
 5. Withdraw the right while the console is open. It closes within about ten seconds.
 
 Something wrong? See [Troubleshooting](#troubleshooting).
+
+## Creating VMs
+
+Users can create VMs with a wizard of eight steps when an administrator allows it. The VM is ticked for
+its maker right away. Set this up once:
+
+1. **Rights in Proxmox.** Run `1-setup-proxmox.sh` of this version again on one host (the password stays
+   the same), or only these commands as root. The **Limits** page of the portal shows whether both rights are there.
+
+   ```bash
+   pveum role add VmPortalHA --privs "Sys.Console"
+   pveum acl modify / --users svc-portal@pve --roles VmPortalHA --propagate 0
+   pveum role add VmPortalNodes --privs "Sys.Audit"
+   pveum acl modify /nodes --users svc-portal@pve --roles VmPortalNodes
+   ```
+
+   The first right is needed to add VMs to High Availability. **Keep `--propagate 0`:** without it the
+   account also gets access to the shell of the hosts. The account can change the HA settings of all VMs.
+   The second right is read-only and shows the load of the hosts.
+2. **Limits > Fixed values for new VMs.** Choose the ISO storage, the disk storage and the network, and
+   enter the allowed VLANs. From then on they also apply to users on the Hardware tab. What a VM already
+   has may stay. Administrators stay free there.
+3. **Limits > Limits for users.** By default a user can create 3 VMs per calendar month.
+4. **Users > the person > May create VMs.** *Reset counter* gives the person a fresh month.
+
+Good to know:
+
+- Every new VM and clone is added to High Availability. Turn such a VM off with **Shut down** in the portal: when it is shut down from
+  the inside, HA starts it again.
+- The host is chosen once, at creation: the one whose busiest part (processor or memory) is least loaded and that
+  has enough free memory. HA may move the VM later.
+- For Windows a second CD drive with the VirtIO drivers is required. Windows Setup shows the disk after
+  you load the `vioscsi` driver from it.
+- Deleted VMs still count for the month. A creation that fails does not.
 
 ## Updating
 
@@ -537,7 +574,7 @@ files from it.
 | File | Contents |
 |---|---|
 | `portal.json` | settings |
-| `permissions.json` | rights and limits (`.bak` is the previous version) |
+| `permissions.json` | rights, limits and fixed values (`.bak` is the previous version) |
 | `secrets.json`, `keys` | encrypted secrets, readable on this server only |
 | `audit` | activity log, one file per month |
 

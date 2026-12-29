@@ -89,6 +89,7 @@ public sealed class ProxmoxClient : IDisposable
     {
         var start = _preferred;
         Exception? last = null;
+        var unsure = false;
         for (var i = 0; i < _o.Hosts.Length; i++)
         {
             var index = (start + i) % _o.Hosts.Length;
@@ -117,17 +118,18 @@ public sealed class ProxmoxClient : IDisposable
                 _log.LogWarning("Proxmox-host {Host} niet bereikbaar: {Error}", host, ex.InnerException?.Message ?? ex.Message);
                 last = ex;
             }
-            catch (HttpRequestException ex) { last = ex; break; }
+            catch (HttpRequestException ex) { last = ex; unsure = true; break; }
             catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
             {
                 last = ex;
-                if (method != HttpMethod.Get) break; // may have been executed; never repeat a change
+                if (method != HttpMethod.Get) { unsure = true; break; } // may have been executed; never repeat a change
             }
         }
         _log.LogError(last, "Proxmox-aanroep {Method} {Path} mislukt", method, path);
-        throw new PortalException(503, method == HttpMethod.Get || path == "access/ticket"
-            ? "Het virtualisatieplatform is nu niet bereikbaar."
-            : "Geen antwoord van het virtualisatieplatform. Controleer de status van de VM voordat je het opnieuw probeert.");
+        // 503: certainly not executed. 504: a change may have been executed.
+        throw unsure && path != "access/ticket"
+            ? new PortalException(504, "Geen antwoord van het virtualisatieplatform. Controleer de status van de VM voordat je het opnieuw probeert.")
+            : new PortalException(503, "Het virtualisatieplatform is nu niet bereikbaar.");
     }
 
     static JsonNode? Parse(string body) { try { return JsonNode.Parse(body); } catch (JsonException) { return null; } }

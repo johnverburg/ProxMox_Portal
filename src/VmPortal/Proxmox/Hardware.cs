@@ -9,7 +9,13 @@ public sealed record ConfigItem(string Key, string? Value, string? Pending, bool
 public sealed record HardwareView(string Digest, List<ConfigItem> Items);
 public sealed record StorageChoice(string Id, long Free, long Total);
 public sealed record NamedChoice(string Id, string? Text);
-public sealed record HardwareChoices(List<StorageChoice> Storages, List<NamedChoice> Isos, List<string> Bridges, List<NamedChoice> Pci, List<NamedChoice> Usb);
+public sealed record HardwareChoices(List<StorageChoice> Storages, List<NamedChoice> Isos, List<string> Bridges, List<NamedChoice> Pci, List<NamedChoice> Usb)
+{
+    public List<string> IsoStorages { get; init; } = [];
+    /// <summary>The only values somebody may choose; null = free.</summary>
+    public int[]? Vlans { get; init; }
+    public string[]? Models { get; init; }
+}
 
 public sealed record CpuRequest(int Sockets, int Cores, string? Type, string? Digest);
 public sealed record MemoryRequest(int MemoryMb, int? MinimumMb, string? Digest);
@@ -21,15 +27,17 @@ public sealed record CdRequest(string? Iso, string? Digest);
 public sealed record DeviceRequest(string Type, string? Id, string? Storage, string? Digest);
 public sealed record OptionsRequest(string? Name, string? Description, bool? OnBoot, bool? Agent, string? Display, string? OsType,
     string? Bios, string? Machine, string? ScsiController, string[]? BootOrder, string? Digest);
-public sealed record CreateRequest(string Name, int? Vmid, string OsType, int Sockets, int Cores, int MemoryMb, string Storage, int DiskGb,
-    string Bridge, int? Vlan, string? Iso, bool Uefi, bool Tpm, bool Start);
-public sealed record CloneRequest(string Name, int? Vmid, string? Storage, bool Linked);
+public sealed record NewDisk(int SizeGb, bool Discard, bool IoThread, bool Backup, string? Cache);
+public sealed record CreateRequest(string Name, string OsType, string Iso, string? VirtioIso, string? Display, string Machine, string Bios, bool Efi, bool Tpm,
+    string ScsiController, NewDisk[] Disks, int Sockets, int Cores, string CpuType, int MemoryMb, int Vlan, bool Start);
+public sealed record CreateChoices(string IsoStorage, string DiskStorage, string Bridge, int[] Vlans, List<NamedChoice> Isos, string[] CpuTypes, Limits? Limits, int? Left);
+public sealed record CloneRequest(string Name, string? Storage, bool Linked);
 
 /// <summary>
 /// Builds every Proxmox configuration value itself from typed input. Raw configuration text from the browser is never
 /// passed on: with it, somebody could attach another VM's disk to their own VM.
 /// </summary>
-public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, TaskTracker tasks, Store store, AuditLog audit)
+public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, TaskTracker tasks, Store store, AuditLog audit, ILogger<HardwareService> log)
 {
     [GeneratedRegex(@"^(scsi([0-9]|[12][0-9]|30)|sata[0-5]|virtio([0-9]|1[0-5])|ide[0-3])\z")] private static partial Regex DriveKey();
     [GeneratedRegex(@"^net([0-9]|[12][0-9]|3[01])\z")] private static partial Regex NetKey();
@@ -87,7 +95,34 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             [.. (await pve.GetAsync($"cluster/mapping/{kind}", ct)).Items().Where(m => m.Str("id") is not null).Select(m => new NamedChoice(m.Str("id")!, m.Str("description")))];
         return new(
             [.. storages.Where(s => Has(s, "images")).Select(s => new StorageChoice(s.Str("storage")!, s.Num("avail"), s.Num("total")))],
-            [.. isos.OrderBy(i => i.Text, StringComparer.OrdinalIgnoreCase)], bridges, await Mapping("pci"), await Mapping("usb"));
+            [.. isos.OrderBy(i => i.Text, StringComparer.OrdinalIgnoreCase)], bridges, await Mapping("pci"), await Mapping("usb"))
+        { IsoStorages = [.. storages.Where(s => Has(s, "iso")).Select(s => s.Str("storage")!)] };
+    }
+
+    /// <summary>What this person may choose on a VM: users only get the fixed values an administrator has set.</summary>
+    public async Task<HardwareChoices> ChoicesForAsync(PortalUser user, string node, CancellationToken ct)
+    {
+        var c = await ChoicesAsync(node, ct);
+        if (user.IsAdmin) return c;
+        var p = store.Policy;
+        return c with
+        {
+            Storages = [.. c.Storages.Where(s => p.DiskStorage is null || s.Id == p.DiskStorage)],
+            Isos = [.. c.Isos.Where(i => p.IsoStorage is null || i.Id.StartsWith(p.IsoStorage + ":", StringComparison.Ordinal))],
+            Bridges = [.. c.Bridges.Where(b => p.Bridge is null || b == p.Bridge)],
+            Vlans = p.Vlans is { Length: > 0 } ? p.Vlans : null,
+            Models = p.Bridge is null ? null : ["virtio"],
+        };
+    }
+
+    /// <summary>Values that are already on the card may stay, so a user can still unplug the cable of an older card.</summary>
+    void CheckNetPolicy(PortalUser user, NetRequest r, string? model = null, string? bridge = null, int? vlan = null, bool exists = false)
+    {
+        if (user.IsAdmin) return;
+        var p = store.Policy;
+        if (p.Bridge is not null && r.Bridge != p.Bridge && !(exists && r.Bridge == bridge)) throw new PortalException(403, "Dit netwerk mag je niet kiezen.");
+        if (p.Bridge is not null && r.Model != "virtio" && !(exists && r.Model == model)) throw new PortalException(403, "Alleen een netwerkkaart van het type VirtIO is toegestaan.");
+        if (p.Vlans is { Length: > 0 } && !(r.Vlan is { } v && p.Vlans.Contains(v)) && !(exists && r.Vlan == vlan && r.Bridge == bridge)) throw new PortalException(403, "Dit VLAN mag je niet kiezen.");
     }
 
     // ---------- changing ----------
@@ -190,8 +225,8 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
 
     static double TotalDisk(Dictionary<string, string> cur) => cur.Where(c => DriveKey().IsMatch(c.Key) && !IsCdrom(c.Value)).Sum(c => SizeGb(c.Value));
 
-    async Task<string> StorageAsync(string node, string? id, CancellationToken ct) =>
-        (await ChoicesAsync(node, ct)).Storages.Any(s => s.Id == id) ? id! : throw PortalException.Bad("Deze opslag is niet beschikbaar.");
+    async Task<string> StorageAsync(PortalUser user, string node, string? id, CancellationToken ct) =>
+        (await ChoicesForAsync(user, node, ct)).Storages.Any(s => s.Id == id) ? id! : throw PortalException.Bad("Deze opslag is niet beschikbaar.");
 
     public Task<PortalTask> AddDiskAsync(PortalUser user, VmRecord vm, AddDiskRequest r, CancellationToken ct)
     {
@@ -200,7 +235,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         return ApplyAsync(user, vm, "Schijf toevoegen", $"{r.SizeGb} GB op {r.Storage}", r.Digest, async (cur, items) =>
         {
             CheckLimit(user, (long)Math.Ceiling(TotalDisk(cur)) + r.SizeGb, l => l.MaxDiskGb, "GB schijfruimte");
-            var value = $"{await StorageAsync(vm.Node, r.Storage, ct)}:{r.SizeGb}";
+            var value = $"{await StorageAsync(user, vm.Node, r.Storage, ct)}:{r.SizeGb}";
             if (r.Discard) value += ",discard=on";
             if (r.Ssd && r.Bus != "virtio") value += ",ssd=1";
             if (r.Bus == "virtio" || r.Bus == "scsi" && cur.GetValueOrDefault("scsihw") == "virtio-scsi-single") value += ",iothread=1";
@@ -259,7 +294,11 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
 
     public Task<PortalTask> AddNetAsync(PortalUser user, VmRecord vm, NetRequest r, CancellationToken ct) =>
         ApplyAsync(user, vm, "Netwerkkaart toevoegen", $"{r.Bridge} VLAN {r.Vlan?.ToString() ?? "-"}", r.Digest,
-            async (_, items) => new() { [Free("net", 32, items)] = await NetValueAsync(vm.Node, r, null, null, ct) }, ct);
+            async (_, items) =>
+            {
+                CheckNetPolicy(user, r);
+                return new() { [Free("net", 32, items)] = await NetValueAsync(vm.Node, r, null, null, ct) };
+            }, ct);
 
     public Task<PortalTask> EditNetAsync(PortalUser user, VmRecord vm, string key, NetRequest r, CancellationToken ct)
     {
@@ -269,16 +308,18 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             if (!cur.TryGetValue(key, out var value)) throw PortalException.Bad("Onbekende netwerkkaart.");
             var parts = value.Split(',');
             var mac = parts.Select(p => p.Split('=')).FirstOrDefault(p => p.Length == 2 && NetModels.Contains(p[0]))?[1];
+            string? Now(string name) => parts.FirstOrDefault(p => p.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..];
+            CheckNetPolicy(user, r, NetModels.FirstOrDefault(m => parts[0] == m || Now(m) is not null), Now("bridge"), int.TryParse(Now("tag"), out var tag) ? tag : null, true);
             var keep = parts.Where(p => p.StartsWith("mtu=", StringComparison.Ordinal) || p.StartsWith("queues=", StringComparison.Ordinal)
                 || p.StartsWith("rate=", StringComparison.Ordinal) || p.StartsWith("trunks=", StringComparison.Ordinal));
             return new() { [key] = await NetValueAsync(vm.Node, r, mac, keep, ct) };
         }, ct);
     }
 
-    async Task<string> CdValueAsync(string node, string? iso, CancellationToken ct)
+    async Task<string> CdValueAsync(PortalUser user, string node, string? iso, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(iso)) return "none,media=cdrom";
-        return (await ChoicesAsync(node, ct)).Isos.Any(i => i.Id == iso) ? iso + ",media=cdrom" : throw PortalException.Bad("Dit ISO-bestand is niet beschikbaar.");
+        return (await ChoicesForAsync(user, node, ct)).Isos.Any(i => i.Id == iso) ? iso + ",media=cdrom" : throw PortalException.Bad("Dit ISO-bestand is niet beschikbaar.");
     }
 
     public Task<PortalTask> SetCdAsync(PortalUser user, VmRecord vm, string key, CdRequest r, CancellationToken ct)
@@ -286,7 +327,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         if (!DriveKey().IsMatch(key)) throw PortalException.Bad("Onbekend cd-station.");
         return ApplyAsync(user, vm, "Cd wisselen", string.IsNullOrEmpty(r.Iso) ? "leeg" : r.Iso, r.Digest, async (cur, _) =>
             cur.TryGetValue(key, out var value) && IsCdrom(value)
-                ? new() { [key] = await CdValueAsync(vm.Node, r.Iso, ct) }
+                ? new() { [key] = await CdValueAsync(user, vm.Node, r.Iso, ct) }
                 : throw PortalException.Bad("Onbekend cd-station."), ct);
     }
 
@@ -298,7 +339,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             {
                 case "cdrom":
                     var q35 = (cur.GetValueOrDefault("machine") ?? "").Contains("q35");
-                    return new() { [q35 ? Free("sata", 6, items) : Free("ide", 4, items)] = await CdValueAsync(vm.Node, r.Id, ct) };
+                    return new() { [q35 ? Free("sata", 6, items) : Free("ide", 4, items)] = await CdValueAsync(user, vm.Node, r.Id, ct) };
                 case "pci" or "usb":
                     var choices = await ChoicesAsync(vm.Node, ct);
                     if ((r.Type == "pci" ? choices.Pci : choices.Usb).All(c => c.Id != r.Id)) throw PortalException.Bad("Dit apparaat is niet beschikbaar.");
@@ -306,8 +347,8 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
                     return new() { [Free("hostpci", 16, items)] = "mapping=" + r.Id + ((cur.GetValueOrDefault("machine") ?? "").Contains("q35") ? ",pcie=1" : "") };
                 case "serial": return new() { [Free("serial", 4, items)] = "socket" };
                 case "rng": Single("rng0"); return new() { ["rng0"] = "source=/dev/urandom" };
-                case "efi": Single("efidisk0"); return new() { ["efidisk0"] = await StorageAsync(vm.Node, r.Storage, ct) + ":1,efitype=4m,pre-enrolled-keys=1" };
-                case "tpm": Single("tpmstate0"); return new() { ["tpmstate0"] = await StorageAsync(vm.Node, r.Storage, ct) + ":1,version=v2.0" };
+                case "efi": Single("efidisk0"); return new() { ["efidisk0"] = await StorageAsync(user, vm.Node, r.Storage, ct) + ":1,efitype=4m,pre-enrolled-keys=1" };
+                case "tpm": Single("tpmstate0"); return new() { ["tpmstate0"] = await StorageAsync(user, vm.Node, r.Storage, ct) + ":1,version=v2.0" };
                 default: throw PortalException.Bad("Onbekend apparaattype.");
             }
         }, ct);
@@ -359,69 +400,184 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
     static string CheckName(string? name) => name is not null && VmName().IsMatch(name) ? name
         : throw PortalException.Bad("Gebruik voor de naam alleen letters, cijfers, streepjes en punten (maximaal 63 tekens).");
 
-    // ---------- admin only: create, clone, delete ----------
+    // ---------- create (with permission), clone and delete (admin only) ----------
 
-    async Task<int> NewIdAsync(int? wanted, CancellationToken ct)
+    static readonly string[] CreateOs = ["l26", "win11", "win10", "other"];
+    readonly SemaphoreSlim _createGate = new(1, 1);
+    /// <summary>VMs started moments ago. Replaced as a whole, and only inside _createGate, so it can be read anywhere.</summary>
+    volatile Recent[] _recent = [];
+    sealed record Recent(DateTime At, int Vmid, string Node, long Mem);
+    void Remember(int vmid, string node = "", long mem = 0) => _recent = [.. _recent.Where(r => r.At > DateTime.UtcNow.AddMinutes(-2)), new(DateTime.UtcNow, vmid, node, mem)];
+
+    /// <summary>The first free number according to Proxmox. Numbers handed out moments ago are skipped, because Proxmox may not know those VMs yet.</summary>
+    async Task<int> NewIdAsync(CancellationToken ct)
     {
-        if (wanted is { } id)
+        var id = int.Parse((await pve.GetAsync("cluster/nextid", ct))!.ToString());
+        for (var tries = 0; _recent.Any(r => r.Vmid == id); tries++)
         {
-            Range(id, 100, 999999999, "VM-nummer");
-            return (await vms.InventoryAsync(ct)).Vms.Any(v => v.Vmid == id) ? throw PortalException.Bad("Dit VM-nummer is al in gebruik.") : id;
+            id++;
+            try { await pve.GetAsync($"cluster/nextid?vmid={id}", ct); }
+            catch (ProxmoxException ex) when (ex.Status is 400 or 500 && tries < 50) { Remember(id); }
         }
-        return int.Parse((await pve.GetAsync("cluster/nextid", ct))!.ToString());
+        return id;
     }
 
-    /// <summary>Hosts are not shown, so the portal places a new VM itself: on the online host with the least memory handed out.</summary>
-    async Task<string[]> PlacementAsync(CancellationToken ct)
+    /// <summary>
+    /// Hosts are not shown, so the portal places a new VM itself: on the online host whose busiest part (processor or memory) is
+    /// least loaded and that has room for it. Without the right to see the load it counts the memory handed out.
+    /// </summary>
+    async Task<string[]> PlacementAsync(long memory, CancellationToken ct)
     {
         var inv = await vms.InventoryAsync(ct);
-        return inv.OnlineNodes.Length > 0 ? [.. inv.OnlineNodes.OrderBy(n => inv.Vms.Where(v => v.Node == n && v.Status == "running").Sum(v => v.MaxMem))]
-            : throw new PortalException(503, "Er is geen plek om een VM te plaatsen.");
+        if (inv.Online.Length == 0) throw new PortalException(503, "Er is geen plek om een VM te plaatsen.");
+        long Coming(string node) => _recent.Where(r => r.At > DateTime.UtcNow.AddMinutes(-2) && r.Node == node).Sum(r => r.Mem);
+        if (inv.Online.Any(n => n.MaxMem == 0))
+            return [.. inv.Online.OrderBy(n => inv.Vms.Where(v => v.Node == n.Name && v.Status == "running").Sum(v => v.MaxMem) + Coming(n.Name)).Select(n => n.Name)];
+        var fits = inv.Online.Where(n => n.Mem + Coming(n.Name) + memory <= n.MaxMem).ToList();
+        if (fits.Count == 0) throw new PortalException(409, "Geen enkele host heeft genoeg vrij geheugen voor deze VM.");
+        return [.. fits.OrderBy(n => Math.Max(n.Cpu, (double)(n.Mem + Coming(n.Name) + memory) / n.MaxMem)).Select(n => n.Name)];
     }
 
-    public async Task<HardwareChoices> CreateChoicesAsync(CancellationToken ct) => await ChoicesAsync((await PlacementAsync(ct))[0], ct);
+    /// <summary>May the service account add VMs to High Availability, and may it see the load of the hosts?</summary>
+    public async Task<(bool Ha, bool Load)> RightsAsync(CancellationToken ct)
+    {
+        async Task<bool> Has(string path, string right) =>
+            (await pve.GetAsync("access/permissions?path=" + Uri.EscapeDataString(path), ct))?[path]?[right] is not null; // the value only says whether it propagates
+        return (await Has("/", "Sys.Console"), (await vms.InventoryAsync(ct)).Online.All(n => n.MaxMem > 0));
+    }
+
+    void CheckMayCreate(PortalUser user)
+    {
+        if (user.IsAdmin) return;
+        var (allowed, created) = store.CreateState(user.Oid);
+        if (!allowed) throw new PortalException(403, "Je mag geen VM's aanmaken. Vraag een beheerder om dit aan te zetten.");
+        if (created >= store.Limits.MaxNewPerMonth) throw new PortalException(403, $"Je hebt deze maand al {created} VM's aangemaakt. Een beheerder kan dit voor je resetten.");
+    }
+
+    VmPolicy ReadyPolicy() => store.Policy is { Ready: true } p ? p : throw new PortalException(409, "Een beheerder moet eerst de vaste waarden voor nieuwe VM's invullen op de pagina Limieten.");
+
+    public async Task<CreateChoices> CreateChoicesAsync(PortalUser user, CancellationToken ct)
+    {
+        CheckMayCreate(user);
+        var p = ReadyPolicy();
+        var c = await ChoicesAsync((await PlacementAsync(0, ct))[0], ct);
+        var limits = user.IsAdmin ? null : store.Limits;
+        return new(p.IsoStorage!, p.DiskStorage!, p.Bridge!, p.Vlans!, [.. c.Isos.Where(i => i.Id.StartsWith(p.IsoStorage + ":", StringComparison.Ordinal))], CpuTypes,
+            limits, limits?.MaxNewPerMonth - store.CreateState(user.Oid).Created);
+    }
+
+    /// <summary>All storage, networks and ISO storage in the cluster, for the page where an administrator picks the fixed values.</summary>
+    public async Task<HardwareChoices> ClusterChoicesAsync(CancellationToken ct) => await ChoicesAsync((await PlacementAsync(0, ct))[0], ct);
 
     public async Task<PortalTask> CreateAsync(PortalUser user, CreateRequest r, CancellationToken ct)
     {
+        CheckMayCreate(user);
+        var p = ReadyPolicy();
         CheckName(r.Name);
-        Range(r.Sockets, 1, 4, "Aantal sockets"); Range(r.Cores, 1, 512, "Aantal cores");
-        Range(r.MemoryMb, 16, 4 * 1024 * 1024, "Geheugen (MB)"); Range(r.DiskGb, 1, 128 * 1024, "Schijfgrootte (GB)");
-        Pick(r.OsType, OsTypes, "besturingssysteem");
-        string? node = null;
-        foreach (var n in await PlacementAsync(ct))
+        Pick(r.OsType, CreateOs, "besturingssysteem");
+        var windows = r.OsType.StartsWith("win", StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(r.Iso)) throw PortalException.Bad("Kies een ISO-bestand.");
+        if (windows && string.IsNullOrEmpty(r.VirtioIso)) throw PortalException.Bad("Kies ook een ISO-bestand met de VirtIO-drivers.");
+        if (!string.IsNullOrEmpty(r.Display)) Pick(r.Display, Displays, "beeldscherm");
+        Pick(r.Machine, Machines, "machinetype"); Pick(r.Bios, ["seabios", "ovmf"], "firmware");
+        Pick(r.ScsiController, ScsiTypes, "SCSI-controller"); Pick(r.CpuType, CpuTypes, "CPU-type");
+        if (r.Efi && r.Bios != "ovmf") throw PortalException.Bad("Een EFI-schijf werkt alleen met UEFI.");
+        Range(r.Sockets, 1, 4, "Aantal sockets"); Range(r.Cores, 1, 512, "Aantal cores"); Range(r.MemoryMb, 16, 4 * 1024 * 1024, "Geheugen (MB)");
+        if (r.Disks is not { Length: > 0 and <= 31 }) throw PortalException.Bad("Een nieuwe VM heeft minimaal 1 en maximaal 31 schijven.");
+        foreach (var d in r.Disks) { Range(d.SizeGb, 1, 128 * 1024, "Schijfgrootte (GB)"); Pick(d.Cache ?? "none", CacheModes, "cache"); }
+        CheckLimit(user, r.Sockets * r.Cores, l => l.MaxCores, "cores");
+        CheckLimit(user, r.MemoryMb, l => l.MaxMemoryMb, "MB geheugen");
+        CheckLimit(user, r.Disks.Sum(d => (long)d.SizeGb), l => l.MaxDiskGb, "GB schijfruimte");
+        if (!p.Vlans!.Contains(r.Vlan)) throw new PortalException(403, "Dit VLAN mag je niet kiezen.");
+        if (!(await RightsAsync(ct)).Ha) throw new PortalException(409, "De portal mag nog geen VM's aan High Availability toevoegen. Een beheerder ziet op de pagina Limieten welk recht ontbreekt.");
+
+        await _createGate.WaitAsync(ct);
+        try
         {
-            var c = await ChoicesAsync(n, ct);
-            if (c.Storages.Any(s => s.Id == r.Storage) && c.Bridges.Contains(r.Bridge) && (string.IsNullOrEmpty(r.Iso) || c.Isos.Any(i => i.Id == r.Iso))) { node = n; break; }
+            var memory = r.MemoryMb * 1048576L;
+            string? node = null;
+            foreach (var n in await PlacementAsync(memory, ct))
+            {
+                var c = await ChoicesAsync(n, ct);
+                bool Iso(string? id) => id is not null && id.StartsWith(p.IsoStorage + ":", StringComparison.Ordinal) && c.Isos.Any(i => i.Id == id);
+                if (c.Storages.Any(s => s.Id == p.DiskStorage) && c.Bridges.Contains(p.Bridge!) && Iso(r.Iso) && (!windows || Iso(r.VirtioIso))) { node = n; break; }
+            }
+            if (node is null) throw PortalException.Bad("Deze combinatie van opslag, netwerk en ISO is nergens samen beschikbaar.");
+            var id = await NewIdAsync(ct);
+            var smbios = Guid.NewGuid().ToString();
+            var form = new Dictionary<string, string>
+            {
+                ["vmid"] = id.ToString(), ["name"] = r.Name, ["ostype"] = r.OsType, ["sockets"] = r.Sockets.ToString(), ["cores"] = r.Cores.ToString(), ["cpu"] = r.CpuType,
+                ["memory"] = r.MemoryMb.ToString(), ["scsihw"] = r.ScsiController, ["machine"] = r.Machine, ["bios"] = r.Bios, ["agent"] = "enabled=1", ["smbios1"] = "uuid=" + smbios,
+                ["net0"] = await NetValueAsync(node, new("virtio", p.Bridge!, r.Vlan, true, false, null), null, null, ct),
+                ["ide2"] = r.Iso + ",media=cdrom", ["boot"] = "order=scsi0;ide2;net0", ["ha-managed"] = "1",
+            };
+            if (windows) form["ide0"] = r.VirtioIso + ",media=cdrom";
+            if (!string.IsNullOrEmpty(r.Display)) form["vga"] = r.Display;
+            for (var i = 0; i < r.Disks.Length; i++)
+            {
+                var d = r.Disks[i];
+                form["scsi" + i] = $"{p.DiskStorage}:{d.SizeGb},ssd=1" + (d.Discard ? ",discard=on" : "") + (d.IoThread && r.ScsiController == "virtio-scsi-single" ? ",iothread=1" : "")
+                    + (d.Backup ? "" : ",backup=0") + (d.Cache is null or "none" ? "" : ",cache=" + d.Cache);
+            }
+            if (r.Efi) form["efidisk0"] = p.DiskStorage + ":1,efitype=4m,pre-enrolled-keys=1";
+            if (r.Tpm) form["tpmstate0"] = p.DiskStorage + ":1,version=v2.0";
+            if (r.Start) form["start"] = "1";
+
+            var vm = new VmRecordRef(id, r.Name);
+            store.StartCreate(user, id, smbios, r.Name);
+            string? upid;
+            try { upid = (await pve.PostAsync($"nodes/{node}/qemu", form, ct))?.ToString(); }
+            catch (Exception ex) when (ex is ProxmoxException or PortalException { Status: 503 }) // refused, or no host was reached
+            {
+                store.UndoCreate(user, smbios);
+                audit.Write(user, "VM aanmaken", vm, null, "geweigerd door platform");
+                log.LogWarning("VM {Vmid} niet aangemaakt: {Error}", id, ex.Message);
+                throw;
+            }
+            // When no answer came, the VM may exist after all. Its maker then keeps the right to it.
+            Remember(id, node, memory);
+            audit.Write(user, "VM aanmaken", vm, $"{r.Sockets}×{r.Cores} cores, {r.MemoryMb} MB, {r.Disks.Sum(d => (long)d.SizeGb)} GB, VLAN {r.Vlan}", "gestart");
+            return tasks.Track(user, vm, node, "VM aanmaken", upid, () => EnsureHaAsync(user, vm, r.Start), () => store.UndoCreate(user, smbios));
         }
-        if (node is null) throw PortalException.Bad("Deze combinatie van opslag, netwerk en ISO is nergens samen beschikbaar.");
-        var id = await NewIdAsync(r.Vmid, ct);
-        var form = new Dictionary<string, string>
+        finally { _createGate.Release(); }
+    }
+
+    /// <summary>Proxmox only warns when adding to High Availability fails, so look whether it really happened and try once more.</summary>
+    async Task<string?> EnsureHaAsync(PortalUser user, VmRecordRef vm, bool started)
+    {
+        try
         {
-            ["vmid"] = id.ToString(), ["name"] = r.Name, ["ostype"] = r.OsType, ["sockets"] = r.Sockets.ToString(), ["cores"] = r.Cores.ToString(),
-            ["cpu"] = "x86-64-v2-AES", ["memory"] = r.MemoryMb.ToString(), ["scsihw"] = "virtio-scsi-single", ["machine"] = r.Uefi || r.Tpm ? "q35" : "pc", ["agent"] = "enabled=1",
-            ["scsi0"] = $"{r.Storage}:{r.DiskGb},discard=on,iothread=1",
-            ["net0"] = await NetValueAsync(node, new("virtio", r.Bridge, r.Vlan, true, false, null), null, null, ct),
-            ["ide2"] = await CdValueAsync(node, r.Iso, ct), ["boot"] = "order=scsi0;ide2;net0",
-        };
-        if (r.Uefi) { form["bios"] = "ovmf"; form["efidisk0"] = r.Storage + ":1,efitype=4m,pre-enrolled-keys=1"; }
-        if (r.Tpm) form["tpmstate0"] = r.Storage + ":1,version=v2.0";
-        if (r.Start) form["start"] = "1";
-        var vm = new VmRecordRef(id, r.Name);
-        var upid = (await pve.PostAsync($"nodes/{node}/qemu", form, ct))?.ToString();
-        audit.Write(user, "VM aanmaken", vm, $"{r.Sockets}×{r.Cores} cores, {r.MemoryMb} MB, {r.DiskGb} GB", "gestart");
-        return tasks.Track(user, vm, node, "VM aanmaken", upid);
+            vms.Invalidate();
+            if ((await vms.InventoryAsync(default)).Vms.FirstOrDefault(v => v.Vmid == vm.Vmid) is { HighAvailability: true }) return null;
+            await pve.PostAsync("cluster/ha/resources", new() { ["sid"] = "vm:" + vm.Vmid, ["state"] = started ? "started" : "stopped" }, default);
+            return null;
+        }
+        catch (ProxmoxException ex) when (ex.Message.Contains("already defined", StringComparison.Ordinal)) { return null; }
+        catch (Exception ex) when (ex is ProxmoxException or PortalException)
+        {
+            log.LogWarning("VM {Vmid} niet aan HA toegevoegd: {Error}", vm.Vmid, ex.Message);
+            audit.Write(user, "Toevoegen aan HA", vm, null, "mislukt");
+            return "gelukt, maar niet toegevoegd aan High Availability";
+        }
     }
 
     public async Task<PortalTask> CloneAsync(PortalUser user, VmRecord vm, CloneRequest r, CancellationToken ct)
     {
         CheckName(r.Name);
         if (r.Linked && !vm.Template) throw PortalException.Bad("Een gekoppelde kloon kan alleen van een sjabloon.");
-        var id = await NewIdAsync(r.Vmid, ct);
-        var form = new Dictionary<string, string> { ["newid"] = id.ToString(), ["name"] = r.Name, ["full"] = r.Linked ? "0" : "1" };
-        if (!r.Linked && !string.IsNullOrEmpty(r.Storage)) form["storage"] = await StorageAsync(vm.Node, r.Storage, ct);
-        var upid = (await pve.PostAsync($"{vm.Path}/clone", form, ct))?.ToString();
-        audit.Write(user, "VM klonen", vm.Ref, $"naar {id} {r.Name}", "gestart");
-        return tasks.Track(user, vm.Ref, vm.Node, "VM klonen", upid);
+        await _createGate.WaitAsync(ct);
+        try
+        {
+            var id = await NewIdAsync(ct);
+            var form = new Dictionary<string, string> { ["newid"] = id.ToString(), ["name"] = r.Name, ["full"] = r.Linked ? "0" : "1" };
+            if (!r.Linked && !string.IsNullOrEmpty(r.Storage)) form["storage"] = await StorageAsync(user, vm.Node, r.Storage, ct);
+            var upid = (await pve.PostAsync($"{vm.Path}/clone", form, ct))?.ToString();
+            Remember(id);
+            audit.Write(user, "VM klonen", vm.Ref, $"naar {id} {r.Name}", "gestart");
+            return tasks.Track(user, vm.Ref, vm.Node, "VM klonen", upid, () => EnsureHaAsync(user, new(id, r.Name), false));
+        }
+        finally { _createGate.Release(); }
     }
 
     public async Task<PortalTask> DeleteAsync(PortalUser user, VmRecord vm, string? confirmName, CancellationToken ct)
@@ -430,6 +586,6 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
         if (vm.Status == "running") throw new PortalException(409, "Zet de VM eerst uit.");
         var upid = (await pve.DeleteAsync($"{vm.Path}?purge=1", ct))?.ToString();
         audit.Write(user, "VM verwijderen", vm.Ref, null, "gestart");
-        return tasks.Track(user, vm.Ref, vm.Node, "VM verwijderen", upid, () => store.RemoveGrantsFor(vm.Vmid));
+        return tasks.Track(user, vm.Ref, vm.Node, "VM verwijderen", upid, () => { store.RemoveGrantsFor(vm.Vmid); return Task.FromResult<string?>(null); });
     }
 }

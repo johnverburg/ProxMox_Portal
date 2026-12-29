@@ -24,18 +24,19 @@ public sealed class TaskTracker(ProxmoxClient pve, VmService vms, HostNameFilter
     public bool IsBusy(int vmid) => _tasks.Values.Any(t => t.Vmid == vmid && t.State == "running");
     public IEnumerable<PortalTask> For(PortalUser user) => _tasks.Values.Where(t => t.Oid == user.Oid).OrderByDescending(t => t.Started).Take(30);
 
-    public PortalTask Track(PortalUser user, VmRecordRef vm, string node, string title, string? upid, Action? onSuccess = null)
+    public PortalTask Track(PortalUser user, VmRecordRef vm, string node, string title, string? upid,
+        Func<Task<string?>>? onSuccess = null, Action? onFailure = null)
     {
         foreach (var old in _tasks.Values.Where(t => t.Finished < DateTimeOffset.UtcNow.AddHours(-2))) _tasks.TryRemove(old.Id, out _);
         var task = new PortalTask { Id = Guid.NewGuid().ToString("N"), Title = title, Vmid = vm.Vmid, VmName = vm.Name, Oid = user.Oid };
         _tasks[task.Id] = task;
         vms.Invalidate();
-        if (upid is null || !upid.StartsWith("UPID:", StringComparison.Ordinal)) Finish(task, user, "OK", onSuccess);
-        else _ = FollowAsync(task, user, node, upid, onSuccess);
+        if (upid is null || !upid.StartsWith("UPID:", StringComparison.Ordinal)) _ = FinishAsync(task, user, "OK", onSuccess, onFailure);
+        else _ = FollowAsync(task, user, node, upid, onSuccess, onFailure);
         return task;
     }
 
-    async Task FollowAsync(PortalTask task, PortalUser user, string node, string upid, Action? onSuccess)
+    async Task FollowAsync(PortalTask task, PortalUser user, string node, string upid, Func<Task<string?>>? onSuccess, Action? onFailure)
     {
         var stop = life.ApplicationStopping;
         var failures = 0;
@@ -49,7 +50,7 @@ public sealed class TaskTracker(ProxmoxClient pve, VmService vms, HostNameFilter
                     var s = await pve.GetAsync($"nodes/{node}/tasks/{Uri.EscapeDataString(upid)}/status", stop);
                     failures = 0;
                     if (s.Str("status") == "running") continue;
-                    Finish(task, user, s.Str("exitstatus") ?? "onbekend", onSuccess);
+                    await FinishAsync(task, user, s.Str("exitstatus") ?? "onbekend", onSuccess, onFailure);
                     return;
                 }
                 catch (Exception ex) when (ex is ProxmoxException or PortalException && ++failures < 60) { }
@@ -59,18 +60,21 @@ public sealed class TaskTracker(ProxmoxClient pve, VmService vms, HostNameFilter
         catch (Exception ex)
         {
             log.LogError(ex, "Taak kon niet worden gevolgd");
-            Finish(task, user, "De uitkomst van deze taak is onbekend. Controleer de VM.", null);
+            await FinishAsync(task, user, "De uitkomst van deze taak is onbekend. Controleer de VM.", null, null);
         }
     }
 
-    void Finish(PortalTask task, PortalUser user, string exit, Action? onSuccess)
+    /// <summary>onSuccess may return a remark for the user. A failed task whose outcome is unknown runs neither.</summary>
+    async Task FinishAsync(PortalTask task, PortalUser user, string exit, Func<Task<string?>>? onSuccess, Action? onFailure)
     {
         var ok = exit == "OK" || exit.StartsWith("WARNINGS", StringComparison.Ordinal);
-        if (ok) try { onSuccess?.Invoke(); } catch (Exception ex) { log.LogError(ex, "Nabewerking van taak mislukt"); }
-        task.Message = exit == "OK" ? null : filter.Clean(exit);
+        string? remark = null;
+        try { if (!ok) onFailure?.Invoke(); else if (onSuccess is not null) remark = await onSuccess(); }
+        catch (Exception ex) { log.LogError(ex, "Nabewerking van taak mislukt"); }
+        task.Message = remark ?? (exit == "OK" ? null : filter.Clean(exit));
         task.Finished = DateTimeOffset.UtcNow;
         task.State = ok ? "ok" : "failed";
         vms.Invalidate();
-        audit.Write(user, task.Title, new(task.Vmid, task.VmName), "afgerond", ok ? "gelukt" : "mislukt: " + task.Message);
+        audit.Write(user, task.Title, new(task.Vmid, task.VmName), "afgerond", ok ? remark ?? "gelukt" : "mislukt: " + task.Message);
     }
 }

@@ -24,7 +24,7 @@ export async function hardware(body, id, ok, changed) {
     hw = r; draw();
   }
   const pend = (...keys) => keys.map(k => hw.items.find(i => i.key === k)).filter(i => i && (i.delete || i.pending !== null)).map(i => h('div', { className: 'pend' }, i.delete ? _('Wordt verwijderd na een herstart ') : _('Actief na afsluiten en starten '),
-    h('button', { className: 'link', onclick: () => act({ title: _('Wijziging terugdraaien'), intro: _('De wachtende wijziging van {0} vervalt.', i.key), ok: 'Terugdraaien', submit: () => api('POST', `${url}/revert/${i.key}`) }) }, _('terugdraaien'))));
+    h('button', { className: 'link', onclick: () => act({ title: _('Wijziging terugdraaien'), intro: _('De wachtende wijziging van {0} vervalt.', i.key), ok: _('Terugdraaien'), submit: () => api('POST', `${url}/revert/${i.key}`) }) }, _('terugdraaien'))));
   const row = (label, text, keys, ...buttons) => h('tr', {}, h('td', {}, h('strong', {}, label)), h('td', { className: 'wrap' }, text, pend(...keys)), h('td', { className: 'acts' }, buttons));
   const btn = (t, fn, cls = '') => h('button', { className: 'btn mini ' + cls, onclick: fn }, t);
   const del = (key, what, intro) => btn(_('Verwijderen'), () => act({ title: _('{0} verwijderen', what), intro, ok: _('Verwijderen'), danger: true, submit: v => api('DELETE', `${url}/${key}?digest=${v.digest}`) }), 'danger');
@@ -49,18 +49,18 @@ export async function hardware(body, id, ok, changed) {
       card(_('Schijven'), [...disks.map(k => {
         const { first, o } = parse(raw(k));
         return row(k, `${_('{0} op {1}', o.size ?? '?', first.split(':')[0])}${o.backup === '0' ? _(', niet in back-up') : ''}`, [k],
-          btn(_('Vergroten'), () => act({ title: _('Schijf {0} vergroten', k), intro: _('Nu {0}. Verkleinen kan niet. Vergroot daarna ook de partitie in het besturingssysteem.', o.size), ok: 'Vergroten', fields: [{ name: 'addGb', label: _('Erbij (GB)'), type: 'number', min: 1, value: 10, required: true }], submit: v => api('PUT', `${url}/disks/${k}`, v) })),
+          btn(_('Vergroten'), () => act({ title: _('Schijf {0} vergroten', k), intro: _('Nu {0}. Verkleinen kan niet. Vergroot daarna ook de partitie in het besturingssysteem.', o.size), ok: _('Vergroten'), fields: [{ name: 'addGb', label: _('Erbij (GB)'), type: 'number', min: 1, value: 10, required: true }], submit: v => api('PUT', `${url}/disks/${k}`, v) })),
           btn(_('Opties'), () => act({ title: _('Schijf {0}', k), fields: [{ name: 'cache', label: 'Cache', type: 'select', value: o.cache ?? 'none', options: [['none', _('Geen (standaard)')], 'writeback', 'writethrough', 'directsync', 'unsafe'] }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: o.discard === 'on' }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: o.ssd === '1' }, { name: 'backup', label: _('Meenemen in back-up van het platform'), type: 'checkbox', value: o.backup !== '0' }], submit: v => api('PUT', `${url}/disks/${k}`, { addGb: 0, ...v }) })),
-          del(k, _('Schijf {0}', k), 'De schijf wordt losgekoppeld. De gegevens blijven staan onder "losgekoppeld", totdat je ze daar wist.'));
+          del(k, _('Schijf {0}', k), _('De schijf wordt losgekoppeld. De gegevens blijven staan onder "losgekoppeld", totdat je ze daar wist.')));
       }), ...unused.map(k => row(_('Losgekoppeld'), raw(k), [k],
         btn(_('Koppelen'), () => act({ title: _('Schijf koppelen'), ok: _('Koppelen'), fields: [{ name: 'bus', label: _('Aansluiting'), type: 'select', options: BUS, value: 'scsi' }], submit: v => api('POST', url + '/disks/attach', { unused: k, ...v }) })),
-        btn(_('Wissen'), () => act({ title: _('Schijf definitief wissen'), intro: _('Alle gegevens op {0} worden gewist. Dit kan niet ongedaan worden gemaakt.', raw(k)), ok: 'Definitief wissen', danger: true, submit: v => api('DELETE', `${url}/${k}?digest=${v.digest}`) }), 'danger')))],
+        btn(_('Wissen'), () => act({ title: _('Schijf definitief wissen'), intro: _('Alle gegevens op {0} worden gewist. Dit kan niet ongedaan worden gemaakt.', raw(k)), ok: _('Definitief wissen'), danger: true, submit: v => api('DELETE', `${url}/${k}?digest=${v.digest}`) }), 'danger')))],
         h('button', { className: 'btn', onclick: () => pick(c => act({ title: _('Schijf toevoegen'), ok: _('Toevoegen'), fields: [{ name: 'sizeGb', label: _('Grootte (GB)'), type: 'number', min: 1, value: 32, required: true }, { name: 'storage', label: _('Opslag'), type: 'select', options: storages(c) }, { name: 'bus', label: _('Aansluiting'), type: 'select', options: BUS, value: 'scsi' }, { name: 'discard', label: _('Discard (vrije ruimte teruggeven)'), type: 'checkbox', value: true }, { name: 'ssd', label: _('Als SSD aanbieden'), type: 'checkbox', value: false }], submit: v => api('POST', url + '/disks', v) })) }, _('Schijf toevoegen'))),
 
       card(_('Netwerk'), nets.map(k => {
         const { o } = parse(raw(k)), model = MODELS.map(m => m[0]).find(m => m in o || raw(k).split(',')[0] === m) ?? 'virtio';
         return row(k, `${o.bridge ?? _('geen netwerk')}${o.tag ? ', VLAN ' + o.tag : ''}, ${o[model] ?? ''}${o.link_down === '1' ? _(' – kabel los') : ''}`, [k],
-          btn(_('Wijzigen'), () => pick(c => act({ title: _('Netwerkkaart {0}', k), fields: netFields(c, { model, bridge: o.bridge, vlan: o.tag, firewall: o.firewall === '1', disconnected: o.link_down === '1' }), submit: v => api('PUT', `${url}/nets/${k}`, v) }))), del(k, _('Netwerkkaart {0}', k), 'De VM verliest deze netwerkverbinding.'));
+          btn(_('Wijzigen'), () => pick(c => act({ title: _('Netwerkkaart {0}', k), fields: netFields(c, { model, bridge: o.bridge, vlan: o.tag, firewall: o.firewall === '1', disconnected: o.link_down === '1' }), submit: v => api('PUT', `${url}/nets/${k}`, v) }))), del(k, _('Netwerkkaart {0}', k), _('De VM verliest deze netwerkverbinding.')));
       }), h('button', { className: 'btn', onclick: () => pick(c => act({ title: _('Netwerkkaart toevoegen'), ok: _('Toevoegen'), fields: netFields(c, { firewall: true }), submit: v => api('POST', url + '/nets', v) })) }, _('Netwerkkaart toevoegen'))),
 
       card(_('Cd-stations en apparaten'), [...cds.map(k => {
@@ -76,7 +76,11 @@ export async function hardware(body, id, ok, changed) {
         row(_('Start mee met het platform'), val('onboot') === '1' ? _('Ja') : _('Nee'), ['onboot']), row('Guest agent', /^(1|enabled=1)/.test(val('agent') ?? '') ? _('Aan') : _('Uit'), ['agent'])],
         h('button', { className: 'btn', onclick: options }, _('Opties wijzigen'))));
   }
-  const netFields = (c, v) => [{ name: 'bridge', label: _('Netwerk'), type: 'select', options: c.bridges, value: v.bridge }, { name: 'vlan', label: 'VLAN', type: 'number', min: 1, max: 4094, value: v.vlan, hint: _('Leeg = geen VLAN') }, { name: 'model', label: _('Type kaart'), type: 'select', options: MODELS, value: v.model }, { name: 'firewall', label: _('Firewall van het platform gebruiken'), type: 'checkbox', value: v.firewall }, { name: 'disconnected', label: _('Kabel los (niet verbonden)'), type: 'checkbox', value: v.disconnected }];
+  // Users see only what an administrator allows, plus what the card already has.
+  const add1 = (list, v) => v === undefined || list.includes(v) ? list : [v, ...list];
+  const netFields = (c, v) => [{ name: 'bridge', label: _('Netwerk'), type: 'select', options: add1(c.bridges, v.bridge), value: v.bridge },
+    c.vlans ? { name: 'vlan', label: 'VLAN', type: 'select', number: true, options: [...('bridge' in v && !v.vlan ? [['', _('Geen VLAN')]] : []), ...add1(c.vlans.map(String), v.vlan)], value: v.vlan } : { name: 'vlan', label: 'VLAN', type: 'number', min: 1, max: 4094, value: v.vlan, hint: _('Leeg = geen VLAN') },
+    { name: 'model', label: _('Type kaart'), type: 'select', options: MODELS.filter(m => !c.models || c.models.includes(m[0]) || m[0] === v.model), value: v.model }, { name: 'firewall', label: _('Firewall van het platform gebruiken'), type: 'checkbox', value: v.firewall }, { name: 'disconnected', label: _('Kabel los (niet verbonden)'), type: 'checkbox', value: v.disconnected }];
 
   async function add(c) {
     let type;
