@@ -90,7 +90,7 @@ export async function createVm(done) {
     if (at < steps.length - 1) { at++; return draw(true); }
     next.disabled = back.disabled = true;
     const { kind, gb, vlan, ...rest } = v;
-    try { const t = await api('POST', '/vms', { ...rest, memoryMb: Math.round(gb * 1024), vlan: Number(vlan) }); dialog.close(); done?.(); follow(t, done); }
+    try { const t = await api('POST', '/vms', { ...rest, memoryMb: Math.round(gb * 1024), vlan: Number(vlan) }); dialog.close(); done?.(t); follow(t, done); }
     catch (x) { err.textContent = x.message; err.hidden = false; next.disabled = back.disabled = false; }
   } }, h('div', { className: 'top' }, h('h2', {}, _('VM aanmaken')), name), bars, body, err,
     h('div', { className: 'actions' }, h('button', { type: 'button', className: 'btn', onclick: () => leave() && dialog.close() }, _('Annuleren')), back, next)));

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using VmPortal.Core;
 
@@ -53,6 +54,21 @@ public sealed class VmService(ProxmoxClient pve, Store store, HostNameFilter fil
 
     public void Invalidate() => _cache = null;
 
+    /// <summary>
+    /// Proxmox gives no name, size or status for a VM until its host has reported it, about ten seconds after creation.
+    /// Until then the portal uses what it asked for itself, so the new VM is recognisable in the list.
+    /// </summary>
+    readonly ConcurrentDictionary<int, (string Name, int Cores, long Mem, DateTime At)> _new = new();
+    public void Expect(int vmid, string name, int cores, long mem)
+    {
+        foreach (var old in _new.Where(n => n.Value.At < DateTime.UtcNow.AddMinutes(-10))) _new.TryRemove(old);
+        _new[vmid] = (name, cores, mem, DateTime.UtcNow);
+    }
+    /// <summary>Created moments ago, and its host has not reported it yet.</summary>
+    public bool IsArriving(VmRecord v) => v.Status == "unknown" && _new.TryGetValue(v.Vmid, out var n) && n.At > DateTime.UtcNow.AddMinutes(-2);
+
+    VmRecord Known(VmRecord v, bool named) => !named && _new.TryGetValue(v.Vmid, out var n) ? v with { Name = n.Name, Cores = n.Cores, MaxMem = n.Mem } : v;
+
     public async Task<Snapshot> InventoryAsync(CancellationToken ct)
     {
         if (_cache is { } c && c.At > DateTime.UtcNow.AddSeconds(-2)) return c;
@@ -63,10 +79,10 @@ public sealed class VmService(ProxmoxClient pve, Store store, HostNameFilter fil
             var rows = (await pve.GetAsync("cluster/resources", ct)).Items().ToList();
             var nodes = rows.Where(r => r.Str("type") == "node").ToList();
             filter.SetNodes([.. nodes.Select(n => n.Str("node")!).Order()]);
-            var vms = rows.Where(r => r.Str("type") == "qemu").Select(r => new VmRecord(
+            var vms = rows.Where(r => r.Str("type") == "qemu").Select(r => Known(new VmRecord(
                 (int)r.Num("vmid"), r.Str("name") ?? $"VM {r.Str("vmid")}", r.Str("node")!, r.Str("status") ?? "unknown", r.Str("uid"),
                 r.Dbl("cpu"), (int)r.Num("maxcpu"), r.Num("mem"), r.Num("maxmem"), r.Num("maxdisk"), r.Num("uptime"),
-                (r.Str("tags") ?? "").Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries), r.Str("lock"), r.Num("template") == 1, r.Str("hastate") is not null))
+                (r.Str("tags") ?? "").Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries), r.Str("lock"), r.Num("template") == 1, r.Str("hastate") is not null), r.Str("name") is not null))
                 .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
             var snap = new Snapshot(DateTime.UtcNow, vms, [.. nodes.Where(n => n.Str("status") == "online").Select(n => new NodeLoad(n.Str("node")!, n.Dbl("cpu"), n.Num("mem"), n.Num("maxmem")))]);
             await BindIdentitiesAsync(vms, ct);

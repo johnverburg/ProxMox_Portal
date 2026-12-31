@@ -35,7 +35,7 @@ public static partial class Endpoints
         api.MapGet("/me", (HttpContext c, Store store) => { var u = Me(c); return new { u.Name, u.Upn, u.IsAdmin, limits = u.IsAdmin ? new Limits() : store.Limits, canCreate = u.IsAdmin || store.CreateState(u.Oid).Allowed }; });
         api.MapGet("/tasks", (HttpContext c, TaskTracker t) => t.For(Me(c)));
 
-        api.MapGet("/vms", async (HttpContext c, VmService vms, TaskTracker t, CancellationToken ct) => (await vms.ListAsync(Me(c), ct)).Select(v => Dto(v, t)));
+        api.MapGet("/vms", async (HttpContext c, VmService vms, TaskTracker t, CancellationToken ct) => (await vms.ListAsync(Me(c), ct)).Select(v => Dto(v, t) is var d && vms.IsArriving(v) ? d with { Busy = true } : d));
         api.MapGet("/vms/{id:int}", async (int id, HttpContext c, VmService vms, TaskTracker t, ProxmoxClient pve, CancellationToken ct) =>
         {
             var vm = await vms.RequireAsync(Me(c), id, ct);
@@ -121,6 +121,8 @@ public static partial class Endpoints
         }
 
         g.MapGet("", (int id, HttpContext c) => With(c, id, (h, _, vm) => h.ViewAsync(vm, c.RequestAborted)));
+        g.MapGet("/tags", (int id, HttpContext c) => With(c, id, (h, _, vm) => h.TagsAsync(vm, c.RequestAborted)));
+        g.MapPut("/tags", (int id, TagsRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.SetTagsAsync(u, vm, r, c.RequestAborted)));
         g.MapGet("/choices", (int id, HttpContext c) => With(c, id, (h, u, vm) => h.ChoicesForAsync(u, vm.Node, c.RequestAborted)));
         g.MapPut("/cpu", (int id, CpuRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.CpuAsync(u, vm, r, c.RequestAborted)));
         g.MapPut("/memory", (int id, MemoryRequest r, HttpContext c) => With(c, id, (h, u, vm) => h.MemoryAsync(u, vm, r, c.RequestAborted)));

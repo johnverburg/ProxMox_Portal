@@ -9,18 +9,25 @@ import { _, page } from './i18n.js';
 page();
 const main = document.getElementById('main');
 export let me;
-let timer, turn = 0;
+let timer, turn = 0, again;
+/** VMs made in this window: on top of the list for ten minutes, whatever the search says. */
+const fresh = new Map();
 
 /** Draws a page and repeats refresh(); stops as soon as another page opens. */
 function poll(ms, fn) {
   const mine = turn;
+  let running = false;
   const run = async () => {
-    if (mine !== turn) return;
+    if (mine !== turn || running) return;
+    running = true;
     if (!document.hidden) try { await fn(); } catch (e) { if (e.status === 404) return location.assign('#/'); }
+    running = false;
     if (mine === turn) timer = setTimeout(run, ms);
   };
   timer = setTimeout(run, ms);
+  again = () => { if (mine === turn && !document.hidden) { clearTimeout(timer); run(); } };
 }
+document.addEventListener('visibilitychange', () => again?.());
 const alive = mine => mine === turn;
 
 export async function power(vm, action, after) {
@@ -44,16 +51,26 @@ async function list(mine) {
   const filter = h('select', { 'aria-label': 'Status', onchange: draw }, h('option', { value: '' }, _('Alle statussen')), h('option', { value: 'running' }, _('Aan')), h('option', { value: 'stopped' }, _('Uit')));
   const body = h('div', { className: 'tablewrap' }), count = document.getElementById('count');
   main.replaceChildren(h('div', { className: 'tablebar' }, h('h1', {}, me.isAdmin ? _("Alle VM's") : _("Mijn VM's")),
-    h('div', { className: 'bar' }, search, filter, me.canCreate && h('button', { className: 'btn primary', onclick: () => createVm(reload) }, _('VM aanmaken')))), body);
+    h('div', { className: 'bar' }, search, filter, me.canCreate && h('button', { className: 'btn primary', onclick: () => createVm(created) }, _('VM aanmaken')))), body);
   async function reload() { vms = await api('GET', '/vms'); if (alive(mine)) draw(); }
+  function created(t) {
+    if (t?.state === 'failed') fresh.delete(t.vmid);
+    else if (t) fresh.set(t.vmid, { name: t.vmName, until: Date.now() + 600000 });
+    if (!alive(mine)) return;
+    draw();
+    reload().catch(() => {});
+  }
   function draw() {
     const q = search.value.trim().toLowerCase();
-    const rows = vms.filter(v => (!filter.value || v.status === filter.value) && (!q || `${v.name} ${v.vmid} ${v.tags.join(' ')}`.toLowerCase().includes(q)));
+    for (const [id, f] of fresh) { const here = vms.some(v => v.vmid === id); if (f.until < Date.now() || f.seen && !here) fresh.delete(id); else f.seen = here; }
+    const coming = [...fresh].filter(([id]) => !vms.some(v => v.vmid === id)), own = vms.filter(v => fresh.has(v.vmid));
+    const found = vms.filter(v => !fresh.has(v.vmid) && (!filter.value || v.status === filter.value) && (!q || `${v.name} ${v.vmid} ${v.tags.join(' ')}`.toLowerCase().includes(q)));
+    const rows = [...own, ...found];
     count.textContent = _('{0} van {1} aan', vms.filter(v => v.status === 'running').length, vms.length);
-    if (!rows.length) return body.replaceChildren(h('div', { className: 'empty' }, vms.length ? h('strong', {}, _("Geen VM's gevonden")) : h('strong', {}, _("Er zijn nog geen VM's aan je toegewezen")), vms.length ? _('Pas je zoekopdracht aan.') : _('Een beheerder kan je rechten geven.')));
+    if (!rows.length && !coming.length) return body.replaceChildren(h('div', { className: 'empty' }, vms.length ? h('strong', {}, _("Geen VM's gevonden")) : h('strong', {}, _("Er zijn nog geen VM's aan je toegewezen")), vms.length ? _('Pas je zoekopdracht aan.') : _('Een beheerder kan je rechten geven.')));
     body.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, _('Naam')), h('th', {}, 'Status'), h('th', { className: 'hide-s' }, 'CPU'), h('th', { className: 'hide-s' }, _('Geheugen')), h('th', { className: 'hide-s' }, _('Aan sinds')), h('th', {}))),
-      h('tbody', {}, rows.map(v => h('tr', { className: 'go', onclick: e => { if (!e.target.closest('button,a')) location.hash = `#/vm/${v.vmid}`; } },
-        h('td', {}, h('a', { className: 'name', href: `#/vm/${v.vmid}` }, v.name), ' ', h('span', { className: 'muted small' }, v.vmid), ' ', v.template && h('span', { className: 'tag' }, _('sjabloon')), v.tags.map(t => [' ', h('span', { className: 'tag' }, t)])),
+      h('tbody', {}, coming.map(([id, f]) => h('tr', {}, h('td', {}, h('span', { className: 'name' }, f.name), ' ', h('span', { className: 'muted small' }, id), ' ', h('span', { className: 'tag' }, _('nieuw'))), h('td', {}, h('span', { className: 'muted' }, _('Bezig…'))), [1, 2, 3].map(() => h('td', { className: 'hide-s' })), h('td'))), rows.map(v => h('tr', { className: 'go', onclick: e => { if (!e.target.closest('button,a')) location.hash = `#/vm/${v.vmid}`; } },
+        h('td', {}, h('a', { className: 'name', href: `#/vm/${v.vmid}` }, v.name), ' ', h('span', { className: 'muted small' }, v.vmid), ' ', v.template && h('span', { className: 'tag' }, _('sjabloon')), fresh.has(v.vmid) && h('span', { className: 'tag' }, _('nieuw')), v.tags.map(t => [' ', h('span', { className: 'tag' }, t)])),
         h('td', {}, v.busy || v.lock ? h('span', { className: 'muted' }, _('Bezig…')) : status(v.status)),
         h('td', { className: 'hide-s num' }, meter(v.status === 'running' ? v.cpu : 0, v.status === 'running' ? _('{0}% van {1}', Math.round(v.cpu * 100), v.cores) : `${v.cores} cores`)),
         h('td', { className: 'hide-s num' }, meter(v.status === 'running' && v.maxMem ? v.mem / v.maxMem : 0, v.status === 'running' ? _('{0} van {1}', gb(v.mem), gb(v.maxMem)) : gb(v.maxMem))),
@@ -88,19 +105,55 @@ async function detail(mine, id, tab = 'overzicht') {
         me.isAdmin && h('button', { className: 'btn danger', disabled: busy || vm.status !== 'stopped', title: vm.status !== 'stopped' ? _('Zet de VM eerst uit') : null, onclick: () => deleteVm(vm) }, _('Verwijderen'))));
     if (tab === 'overzicht') overview();
   }
-  let note;
+  const facts = h('div'), extra = h('div');
   function overview() {
     const on = vm.status === 'running', fact = (t, d) => h('div', {}, h('dt', {}, t), h('dd', { className: 'num' }, d));
-    body.replaceChildren(h('div', { className: 'card' }, h('dl', { className: 'facts' },
+    facts.replaceChildren(h('div', { className: 'card' }, h('dl', { className: 'facts' },
       fact('CPU', on ? meter(vm.cpu, _('{0}% van {1} cores', Math.round(vm.cpu * 100), vm.cores)) : `${vm.cores} cores`),
       fact(_('Geheugen'), on ? meter(vm.mem / vm.maxMem, _('{0} van {1}', gb(vm.mem), gb(vm.maxMem))) : gb(vm.maxMem)),
-      fact(_('Opstartschijf'), gb(vm.disk)), fact(_('Aan sinds'), uptime(vm.uptime)))), note ?? '');
+      fact(_('Opstartschijf'), gb(vm.disk)), fact(_('Aan sinds'), uptime(vm.uptime)))));
   }
+  if (tab === 'overzicht') body.replaceChildren(facts, tagCard(id, () => alive(mine), reload), extra);
   draw();
   if (tab === 'hardware') hardware(body, id, () => alive(mine), reload);
   else if (tab === 'snapshots') snapshots(body, id, () => alive(mine), () => vm, reload);
-  else api('GET', `/vms/${id}/hardware`).then(hw => { const d = hw.items.find(i => i.key === 'description')?.value; if (d) { note = h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, _('Notitie'))), h('div', { className: 'note' }, d)); overview(); } }).catch(() => {});
+  else api('GET', `/vms/${id}/hardware`).then(hw => { const d = hw.items.find(i => i.key === 'description')?.value; if (d) extra.replaceChildren(h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, _('Notitie'))), h('div', { className: 'note' }, d))); }).catch(() => {});
   poll(4000, reload);
+}
+
+/** All existing tags as switches. New tags cannot be made here; the server refuses them too. */
+function tagCard(id, ok, changed) {
+  const url = `/vms/${id}/hardware/tags`, list = h('div', { className: 'tagset', role: 'group', 'aria-label': 'Tags' }), save = h('button', { className: 'btn primary', disabled: true, onclick: store }, _('Opslaan'));
+  const search = h('input', { type: 'search', hidden: true, placeholder: _('Zoek tag'), 'aria-label': _('Zoek tag'), oninput: draw });
+  let data, on = new Set(), busy = false;
+  const add = () => [...on].filter(t => !data.tags.includes(t)), remove = () => data.tags.filter(t => !on.has(t));
+  async function load() {
+    try { data = await api('GET', url); } catch (e) { return list.replaceChildren(h('span', { className: 'muted' }, e.message)); }
+    on = new Set(data.tags);
+    draw();
+  }
+  function draw() {
+    const all = [...new Set([...data.tags, ...data.choices])].sort((a, b) => a.localeCompare(b)), q = search.value.trim().toLowerCase();
+    search.hidden = all.length <= 15;
+    list.replaceChildren(...(all.length ? all.filter(t => t.toLowerCase().includes(q)).map(t => {
+      const fixed = !data.choices.includes(t);
+      const b = h('button', { type: 'button', className: 'tagsw', disabled: busy || fixed, title: fixed ? _('Deze tag kan alleen in het platform zelf worden gewijzigd') : null,
+        onclick: () => { if (!on.delete(t)) on.add(t); b.setAttribute('aria-pressed', on.has(t)); buttons(); } }, t);
+      b.setAttribute('aria-pressed', on.has(t));
+      return b;
+    }) : [h('span', { className: 'muted' }, _('Er zijn nog geen tags. Een beheerder maakt ze aan in het platform.'))]));
+    buttons();
+  }
+  function buttons() { save.disabled = busy || !(add().length || remove().length); }
+  async function store() {
+    busy = true; draw();
+    const done = async () => { busy = false; if (ok()) { await load(); changed(); } };
+    try { follow(await api('PUT', url, { add: add(), remove: remove() }), done); }
+    catch (e) { toast(e.message, 'failed'); busy = false; draw(); }
+  }
+  list.append(h('span', { className: 'muted' }, _('Laden…')));
+  load();
+  return h('div', { className: 'card' }, h('div', { className: 'ch' }, h('h2', {}, 'Tags'), search, save), list);
 }
 
 async function snapshots(body, id, ok, vm, changed) {

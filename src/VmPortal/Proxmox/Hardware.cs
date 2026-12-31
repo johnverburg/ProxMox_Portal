@@ -27,6 +27,9 @@ public sealed record CdRequest(string? Iso, string? Digest);
 public sealed record DeviceRequest(string Type, string? Id, string? Storage, string? Digest);
 public sealed record OptionsRequest(string? Name, string? Description, bool? OnBoot, bool? Agent, string? Display, string? OsType,
     string? Bios, string? Machine, string[]? BootOrder, string? Digest);
+/// <summary>Choices are the existing tags somebody may add or remove; Tags are on the VM now.</summary>
+public sealed record TagsView(string[] Tags, string[] Choices);
+public sealed record TagsRequest(string[]? Add, string[]? Remove);
 public sealed record NewDisk(int SizeGb, bool Discard, bool IoThread, bool Backup, string? Cache);
 public sealed record CreateRequest(string Name, string OsType, string Iso, string? VirtioIso, string? Display, string Machine, string Bios, bool Efi, bool Tpm,
     NewDisk[] Disks, int Sockets, int Cores, string CpuType, int MemoryMb, int Vlan, bool Start);
@@ -400,6 +403,31 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             return form.Count > 0 ? Task.FromResult(form) : throw PortalException.Bad("Er is niets gewijzigd.");
         }, ct);
 
+    static string[] SplitTags(string? tags) => (tags ?? "").Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The tags that exist and that the service account may set, according to Proxmox itself. Registered tags are not among them.</summary>
+    async Task<string[]> AllowedTagsAsync(CancellationToken ct) =>
+        [.. ((await pve.GetAsync("cluster/options", ct)) as System.Text.Json.Nodes.JsonObject)?["allowed-tags"].Items().Select(t => t.ToString()).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()];
+
+    public async Task<TagsView> TagsAsync(VmRecord vm, CancellationToken ct) =>
+        new(SplitTags((await pve.GetAsync($"{vm.Path}/config", ct)).Str("tags")), await AllowedTagsAsync(ct));
+
+    /// <summary>Only existing tags: Proxmox would create an unknown one without asking, so it is refused here.</summary>
+    public async Task<PortalTask> SetTagsAsync(PortalUser user, VmRecord vm, TagsRequest r, CancellationToken ct)
+    {
+        string[] add = [.. (r.Add ?? []).Distinct()], remove = [.. (r.Remove ?? []).Distinct()];
+        var allowed = await AllowedTagsAsync(ct);
+        if (add.Concat(remove).Any(t => !allowed.Contains(t))) throw PortalException.Bad("Deze tag bestaat niet of mag je niet gebruiken.");
+        var detail = string.Join(", ", add.Select(t => "+" + t).Concat(remove.Select(t => "-" + t)));
+        return await ApplyAsync(user, vm, "Tags wijzigen", detail, null, (cur, _) =>
+        {
+            var now = SplitTags(cur.GetValueOrDefault("tags"));
+            string[] next = [.. now.Except(remove).Union(add)];
+            if (next.ToHashSet().SetEquals(now)) throw PortalException.Bad("Er is niets gewijzigd.");
+            return next.Length == 0 ? Form(("delete", "tags")) : Form(("tags", string.Join(';', next)));
+        }, ct);
+    }
+
     static IEnumerable<string> Changed(OptionsRequest r) => typeof(OptionsRequest).GetProperties()
         .Where(p => p.Name != nameof(r.Digest) && p.GetValue(r) is not null).Select(p => p.Name);
 
@@ -543,6 +571,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             }
             // When no answer came, the VM may exist after all. Its maker then keeps the right to it.
             Remember(id, node, memory);
+            vms.Expect(id, r.Name, r.Sockets * r.Cores, memory);
             audit.Write(user, "VM aanmaken", vm, $"{r.Sockets}×{r.Cores} cores, {r.MemoryMb} MB, {r.Disks.Sum(d => (long)d.SizeGb)} GB, VLAN {r.Vlan}", "gestart");
             return tasks.Track(user, vm, node, "VM aanmaken", upid, () => EnsureHaAsync(user, vm, r.Start), () => store.UndoCreate(user, smbios));
         }
@@ -580,6 +609,7 @@ public sealed partial class HardwareService(ProxmoxClient pve, VmService vms, Ta
             if (!r.Linked && !string.IsNullOrEmpty(r.Storage)) form["storage"] = await StorageAsync(user, vm.Node, r.Storage, ct);
             var upid = (await pve.PostAsync($"{vm.Path}/clone", form, ct))?.ToString();
             Remember(id);
+            vms.Expect(id, r.Name, vm.Cores, vm.MaxMem);
             audit.Write(user, "VM klonen", vm.Ref, $"naar {id} {r.Name}", "gestart");
             return tasks.Track(user, vm.Ref, vm.Node, "VM klonen", upid, () => EnsureHaAsync(user, new(id, r.Name), false));
         }

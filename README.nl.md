@@ -8,6 +8,7 @@ Portal voor Proxmox VE 9.3 met Entra ID-login. Gebruikers zien en beheren alleen
 | Starten, stoppen, herstarten, pauzeren | ja | ja |
 | Snapshots maken, bewerken, terugzetten, verwijderen | ja | ja |
 | Hardware toevoegen, wijzigen, verwijderen | ja | ja |
+| Bestaande tags toevoegen en weghalen | ja | ja |
 | Console | ja | ja |
 | VM aanmaken met een wizard | als een beheerder dat toestaat | ja |
 | VM klonen, verwijderen | nee | ja |
@@ -385,6 +386,7 @@ Sla het op als `C:\ProgramData\VmPortal\pve-root-ca.pem` en voer `Restart-WebApp
 
 ## Goed om te weten
 
+- **Tags:** de portal toont de tags die in Proxmox bestaan en maakt nooit nieuwe. Een tag bestaat zolang minstens één VM hem heeft. Wil je een tag altijd kunnen kiezen? Zet hem in Proxmox bij **Datacenter > Options > User Tag Access** in de lijst met vaste tags. Tags bij **Registered Tags** zijn in de portal niet te wijzigen, want daarvoor is `Sys.Modify` op `/` nodig; een VM die er een heeft, houdt hem.
 - **Thema**: rechtsboven kies je het standaardthema of het donkere thema. De keuze wordt per browser onthouden en geldt ook voor de console. Zonder keuze volgt de portal de instelling van je computer.
 - **Rechten** gelden direct. Zijn beide groep-ID's ingevuld, dan stopt ook een lopende sessie binnen ongeveer tien minuten nadat iemand uit de groep is gehaald. Zonder groep-ID's loopt die sessie door tot maximaal `SessionHours` uur; haal bij spoed dan ook de vinkjes weg. Iedereen direct uitloggen kan door de map `keys` en `secrets.json` te verwijderen en het installatiescript opnieuw uit te voeren.
 - **Koppel mensen via de groepen** aan de app-rollen, niet los. Wie los is gekoppeld, wordt bij ingevulde groep-ID's na tien minuten uitgelogd.

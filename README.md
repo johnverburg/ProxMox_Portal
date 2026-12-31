@@ -26,6 +26,7 @@ a dark theme. Dutch manual: [README.nl.md](README.nl.md).
 | Start, stop, restart, pause | yes | yes |
 | Create, edit, roll back and delete snapshots | yes | yes |
 | Add, change and remove hardware | yes | yes |
+| Add and remove existing tags | yes | yes |
 | Full console in the browser | yes | yes |
 | Create VMs with a wizard | when an administrator allows it | yes |
 | Clone and delete VMs | no | yes |
@@ -561,6 +562,10 @@ Save it as `C:\ProgramData\VmPortal\pve-root-ca.pem` and run `Restart-WebAppPool
   minutes when the group IDs are filled in.
 - **Reused VM numbers:** a right belongs to the unique identity of a VM. A new VM with an old number
   inherits nothing. After restoring a VM from backup, check its ticks.
+- **Tags:** the portal offers the tags that exist in Proxmox and never creates new ones. A tag exists while at
+  least one VM has it. To keep a tag available at all times, add it in Proxmox under **Datacenter > Options >
+  User Tag Access** to the list of predefined tags. Tags under **Registered Tags** cannot be changed in the portal, because
+  that needs `Sys.Modify` on `/`; a VM that has one keeps it.
 - **PCI and USB devices** work only through Resource Mappings in Proxmox.
 - **Not in the portal:** migration, backup and restore.
 - **Console:** "Type text" uses the US keyboard layout.

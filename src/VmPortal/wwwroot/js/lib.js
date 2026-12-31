@@ -15,10 +15,13 @@ export function h(tag, props = {}, ...kids) {
 export async function api(method, path, body) {
   let r;
   try {
-    r = await fetch('/api' + path, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    // Without a time limit one lost answer (VPN, sleep) would stop the refreshing of a page for good.
+    const signal = method === 'GET' ? AbortSignal.timeout(/^\/(vms|tasks)/.test(path) ? 20000 : 90000) : undefined;
+    r = await fetch('/api' + path, { signal, method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch { throw new Error(_('De portal is niet bereikbaar. Controleer je verbinding.')); }
   if (r.status === 401) { location.assign('/'); return new Promise(() => {}); }
-  const text = await r.text();
+  let text;
+  try { text = await r.text(); } catch { throw new Error(_('De portal is niet bereikbaar. Controleer je verbinding.')); }
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* geen JSON */ }
   if (!r.ok) throw Object.assign(new Error(srv(data?.error) ?? (r.status === 403 ? _('Je hebt hier geen rechten voor.') : _('Er ging iets mis in de portal.'))), { status: r.status });
@@ -83,7 +86,7 @@ export function form({ title, intro, fields = [], ok = _('Opslaan'), danger, sub
   });
 }
 
-/** Follows a task until it is done and reports the result. */
+/** Follows a task until it is done, reports the result and passes it to done. */
 export async function follow(task, done) {
   let t = task;
   const box = toast(`${srv(t.title)}: ${t.vmName}…`);
@@ -94,5 +97,5 @@ export async function follow(task, done) {
   box.remove();
   if (t?.state === 'ok') toast(_('{0}: {1} – gelukt', srv(t.title), t.vmName) + (t.message ? ` (${srv(t.message)})` : ''), 'ok');
   else if (t) toast(_('{0}: {1} – mislukt. {2}', srv(t.title), t.vmName, srv(t.message) ?? ''), 'failed');
-  done?.();
+  done?.(t);
 }
